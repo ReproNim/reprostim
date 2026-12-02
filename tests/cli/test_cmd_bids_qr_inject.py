@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reprostim.bids.inject import InjectMode
+from reprostim.bids.scans import InjectMode
 from reprostim.cli.cmd_bids_qr_inject import bids_qr_inject
 from reprostim.cli.entrypoint import main
 
