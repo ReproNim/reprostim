@@ -149,7 +149,7 @@ Two convenience properties group these for the checks that matter downstream:
   error. They are only touched via the insert-or-update mechanism below, driven by the
   acquisition row they correspond to.
 - **Important:** `_call_split_video` must set `kind` explicitly on the media `ScanRecord` it
-  returns, even though nothing appears to read it immediately — `_upsert_media_row` appends it
+  returns, even though nothing appears to read it immediately — `upsert_media_row` appends it
   onto `scans.records` while `_do_inject_scans`'s `for sr in scans.records:` loop is still
   running, and Python's list iterator *does* visit items appended during iteration. Without an
   explicit `kind`, the appended record would default to `UNKNOWN`, fail the
@@ -547,7 +547,7 @@ For each acquisition `_call_split_video` would normally handle:
      to get a `SplitResult` computed the same way a real run would (buffer/offset math from
      `videos.tsv`-sourced `SplitData`, full `--buffer-policy` validation), but without touching
      ffmpeg or the filesystem. Build the dedicated media `ScanRecord` from it exactly as the real
-     path does, and `_upsert_media_row` into `_scans.tsv` as today (update in place, or insert if
+     path does, and `upsert_media_row` into `_scans.tsv` as today (update in place, or insert if
      this is the first time the row is being backfilled for an already-real file).
 
 The existence check applies **only** to the ReproStim media file — the one `split-video`/
@@ -943,7 +943,7 @@ All other keys are stored verbatim in `extra`.
 
 ## Duration Computation
 
-Priority order for determining scan duration (`_calc_scan_duration_sec`):
+Priority order for determining scan duration (`calc_scan_duration_sec`):
 
 1. `duration` column from `_scans.tsv` (seconds) when present and not empty/`n/a` —
    the value from the scans file itself always wins over values computed from the sidecar

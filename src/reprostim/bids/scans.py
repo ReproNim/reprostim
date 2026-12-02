@@ -16,10 +16,18 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timedelta, tzinfo
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from pydantic import BaseModel, Field
+
+from reprostim.bids.dt import (
+    dt_bids_to_reprostim,
+    dt_parse_bids,
+    dt_parse_dicom_time,
+    dt_time_to_sec,
+)
 
 # initialize the logger
 logger = logging.getLogger(__name__)
@@ -647,3 +655,159 @@ def save_scans_model(
     model.orig_content = new_content
 
     logger.debug(f"Saved {len(rows)} scan records to: {model.path}")
+
+
+def is_scans_file(path: str) -> bool:
+    """Check if the given path points to a BIDS ``*_scans.tsv`` file.
+
+    Returns ``True`` only when *path* refers to an existing regular file
+    whose name ends with ``_scans.tsv``.
+
+    :param path: Path to test.
+    :type path: str
+    :returns: ``True`` if *path* is an existing ``*_scans.tsv`` file,
+        ``False`` otherwise.
+    :rtype: bool
+    """
+    return os.path.isfile(path) and path.endswith("_scans.tsv")
+
+
+def upsert_media_row(scans: ScansModel, media_record: ScanRecord) -> None:
+    """Insert or update the dedicated media row for an injected media file.
+
+    Looks up an existing record in ``scans.records`` whose ``filename``
+    equals ``media_record.filename`` (see inject-spec.md Output D /
+    "Insert-or-update (idempotency) and sort order"). If found, it is
+    replaced in place so re-running injection over an already-annotated file
+    updates rather than duplicates the row; otherwise *media_record* is
+    appended.
+
+    :param scans: Parsed scans model to update in place.
+    :type scans: ScansModel
+    :param media_record: Dedicated media row to insert or update with.
+    :type media_record: ScanRecord
+    """
+    for i, existing in enumerate(scans.records):
+        if existing.filename == media_record.filename:
+            scans.records[i] = media_record
+            return
+    scans.records.append(media_record)
+
+
+def calc_scan_duration_sec(record: ScanRecord) -> Optional[float]:
+    """Calculate scan duration in seconds from a :class:`ScanRecord`.
+
+    Resolution follows the priority order defined in the spec:
+
+    1. ``duration`` from ``_scans.tsv`` when provided.
+    2. ``FrameAcquisitionDuration`` (ms) — most reliable; divided by 1000.
+    3. ``AcquisitionTime`` array of DICOM TM strings —
+       ``(t_last − t_first) + TR`` where ``TR = t_times[1] − t_times[0]``.
+       Requires at least two elements.
+    4. ``RepetitionTime`` (s) × ``NumberOfVolumes``.
+
+    Returns ``None`` and logs a warning when none of the four sources are
+    available or sufficient.
+
+    :param record: Scan record with optional metadata and/or ``duration``.
+    :type record: ScanRecord
+    :returns: Scan duration in seconds, or ``None`` if it cannot be determined.
+    :rtype: Optional[float]
+    """
+
+    # Priority 1: duration specified in _scans.tsv
+    if record.duration is not None:
+        logger.debug(
+            f"Duration from scans.tsv: {record.duration:.3f} s" f" ({record.filename})"
+        )
+        return record.duration
+
+    md = record.metadata
+    if md is None:
+        logger.warning(f"No metadata available for: {record.filename}")
+        return None
+
+    # Priority 2: FrameAcquisitionDuration (ms → seconds)
+    if md.FrameAcquisitionDuration is not None:
+        duration = md.FrameAcquisitionDuration / 1000.0
+        logger.debug(
+            f"Duration from FrameAcquisitionDuration: {duration:.3f} s"
+            f" ({record.filename})"
+        )
+        return duration
+
+    # Priority 3: AcquisitionTime array — (t_last - t_first) + TR
+    if md.AcquisitionTime is not None and len(md.AcquisitionTime) >= 2:
+        times = [dt_time_to_sec(dt_parse_dicom_time(s)) for s in md.AcquisitionTime]
+        tr = times[1] - times[0]
+        duration = times[-1] - times[0] + tr
+        logger.debug(
+            f"Duration from AcquisitionTime array: {duration:.3f} s"
+            f" (TR={tr:.3f} s, {record.filename})"
+        )
+        return duration
+
+    # Priority 4: RepetitionTime × NumberOfVolumes
+    if md.RepetitionTime is not None and md.NumberOfVolumes is not None:
+        duration = md.RepetitionTime * md.NumberOfVolumes
+        logger.debug(
+            f"Duration from RepetitionTime × NumberOfVolumes: {duration:.3f} s"
+            f" ({record.filename})"
+        )
+        return duration
+
+    logger.warning(f"Cannot determine scan duration for: {record.filename}")
+    return None
+
+
+def calc_scan_start_end_ts(
+    record: ScanRecord,
+    time_offset: float = 0.0,
+    reprostim_tz: Optional[tzinfo] = None,
+    bids_tz: Optional[tzinfo] = None,
+) -> Optional[Tuple[datetime, datetime]]:
+    """Calculate scan start and end timestamps from a :class:`ScanRecord`.
+
+    Parses :attr:`ScanRecord.acq_time` as the scan start datetime, applies
+    timezone conversion from BIDS domain to ReproStim domain (when
+    *reprostim_tz* and *bids_tz* are provided), optionally applies
+    *time_offset*, then derives the end timestamp from
+    :attr:`ScanRecord.duration_sec`.
+
+    Both timestamps are returned as naive :class:`datetime.datetime` objects
+    in the ReproStim timezone, matching the convention used in ``videos.tsv``.
+
+    Returns ``None`` when :attr:`ScanRecord.duration_sec` is ``None``.
+
+    :param record: Scan record with ``acq_time`` and ``duration_sec`` populated.
+    :type record: ScanRecord
+    :param time_offset: Clock offset in seconds added to the start timestamp.
+        Defaults to ``0.0``.
+    :type time_offset: float
+    :param reprostim_tz: ReproStim capture machine timezone
+        (from ``--reprostim-timezone``). When ``None``, no conversion is done.
+    :type reprostim_tz: Optional[datetime.tzinfo]
+    :param bids_tz: BIDS dataset timezone (from ``--bids-timezone``).
+        When ``None``, no conversion is done.
+    :type bids_tz: Optional[datetime.tzinfo]
+    :returns: ``(start_ts, end_ts)`` as naive :class:`datetime.datetime` objects,
+        or ``None`` if the duration is unavailable.
+    :rtype: Optional[Tuple[datetime, datetime]]
+    """
+    if record.duration_sec is None:
+        logger.warning(
+            f"Cannot compute scan timestamps: duration_sec is None"
+            f" ({record.filename})"
+        )
+        return None
+
+    start_dt = dt_parse_bids(record.acq_time)
+
+    if reprostim_tz is not None and bids_tz is not None:
+        start_dt = dt_bids_to_reprostim(start_dt, bids_tz, reprostim_tz)
+
+    if time_offset:
+        start_dt += timedelta(seconds=time_offset)
+
+    end_dt = start_dt + timedelta(seconds=record.duration_sec)
+    return start_dt, end_dt

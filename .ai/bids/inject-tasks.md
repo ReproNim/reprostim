@@ -89,7 +89,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] `dt_reprostim_to_bids` / `dt_bids_to_reprostim`
 - [x] `dt_tz_label` — UTC offset string for display (e.g. `UTC-05:00`)
 - [x] `dt_parse_dicom_time` / `dt_time_to_sec`
-- [x] Apply timezone conversion in `_calc_scan_start_end_ts`
+- [x] Apply timezone conversion in `calc_scan_start_end_ts`
 
 ### Video matching and injection
 - [x] Match scan window `[acq_time, acq_time + duration]` against video time range
@@ -151,7 +151,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       never even invoked (existence check happens first)
 - [x] Present `output_path` → call `split_video_main(..., phantom_mode=True, sidecar_json=None)`,
       build the dedicated media `ScanRecord` from the returned `SplitResult` exactly as the real
-      path does (shared tail code, unchanged), `_upsert_media_row` as today
+      path does (shared tail code, unchanged), `upsert_media_row` as today
 - [x] Fully composes with `--match`, `--dry-run` (own dry-run branch: reports the planned refresh,
       counts as injected, writes nothing), the unconditional acquisition-row `reprostim_*` →
       `n/a` reset, and `_do_inject_scans_json` — none of those needed to change
@@ -200,7 +200,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       construction sites (`parse_scans_model` for every parsed row; `_call_split_video` for
       the media row it builds), not auto-re-derived from `filename` on every access
 - [x] `_call_split_video` sets `kind` explicitly on the media row it builds — required because
-      `_upsert_media_row` may append it onto `scans.records` while `_do_inject_scans`'s
+      `upsert_media_row` may append it onto `scans.records` while `_do_inject_scans`'s
       `for sr in scans.records:` loop is still running (Python's list iterator visits items
       appended mid-iteration); without it the appended row would default to `UNKNOWN`, miss
       the `is_reprostim_media` skip, and have its just-set `reprostim_*` wiped by the
@@ -331,19 +331,19 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `parse_scan_metadata` — reads `TaskName` from JSON sidecar when present
 - [x] `parse_scan_metadata` — `TaskName` is `None` when key absent from sidecar
 - [x] `parse_scan_metadata` — `TaskName` is NOT stored in `extra` (it is a known key)
-- [x] `_calc_scan_duration_sec` — Priority 1: `FrameAcquisitionDuration` (ms → sec)
-- [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` array (2+ elements)
-- [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` with single element → falls through
-- [x] `_calc_scan_duration_sec` — Priority 3: `RepetitionTime × NumberOfVolumes`
-- [x] `_calc_scan_duration_sec` — no metadata → `None`
-- [x] `_calc_scan_start_end_ts` — basic: `acq_time` + `duration_sec` → correct `(start, end)`
-- [x] `_calc_scan_start_end_ts` — `time_offset` applied correctly
-- [x] `_calc_scan_start_end_ts` — timezone conversion: BIDS UTC → ReproStim Eastern shifts time
-- [x] `_calc_scan_start_end_ts` — `duration_sec = None` → returns `None`
+- [x] `calc_scan_duration_sec` — Priority 1: `FrameAcquisitionDuration` (ms → sec)
+- [x] `calc_scan_duration_sec` — Priority 2: `AcquisitionTime` array (2+ elements)
+- [x] `calc_scan_duration_sec` — Priority 2: `AcquisitionTime` with single element → falls through
+- [x] `calc_scan_duration_sec` — Priority 3: `RepetitionTime × NumberOfVolumes`
+- [x] `calc_scan_duration_sec` — no metadata → `None`
+- [x] `calc_scan_start_end_ts` — basic: `acq_time` + `duration_sec` → correct `(start, end)`
+- [x] `calc_scan_start_end_ts` — `time_offset` applied correctly
+- [x] `calc_scan_start_end_ts` — timezone conversion: BIDS UTC → ReproStim Eastern shifts time
+- [x] `calc_scan_start_end_ts` — `duration_sec = None` → returns `None`
 - [x] `_find_bids_root` — `dataset_description.json` found by walking up
 - [x] `_find_bids_root` — fallback: parent of first `sub-` path component
-- [x] `_is_scans_file` — `*_scans.tsv` existing file → `True`
-- [x] `_is_scans_file` — directory or non-matching name → `False`
+- [x] `is_scans_file` — `*_scans.tsv` existing file → `True`
+- [x] `is_scans_file` — directory or non-matching name → `False`
 - [x] `DATALAD_FUSE_AVAILABLE` — is a `bool` set at module import time
 - [x] `_open_dataset_file` — plain fallback reads content correctly
 - [x] `_open_dataset_file` — adapter path reads content via mocked `FsspecAdapter`
@@ -420,7 +420,7 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `save_scans_model` — `reprostim_*` columns appear in `REPROSTIM_COLS` order
 - [x] `parse_scans_model` — `duration` parsed as `float`
       (`test_parse_scans_model_duration_parsed_as_float`)
-- [x] `_calc_scan_duration_sec` — `duration` column used without sidecar metadata, and takes
+- [x] `calc_scan_duration_sec` — `duration` column used without sidecar metadata, and takes
       priority over sidecar metadata
       (`test_calc_scan_duration_sec_no_metadata_uses_duration_column`,
       `test_calc_scan_duration_sec_falls_back_to_duration_column`)

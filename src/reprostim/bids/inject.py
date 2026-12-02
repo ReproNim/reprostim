@@ -23,23 +23,21 @@ from typing import Callable, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from reprostim.__about__ import __version__
-from reprostim.bids.dt import (
-    dt_bids_to_reprostim,
-    dt_parse_bids,
-    dt_parse_dicom_time,
-    dt_resolve_tz,
-    dt_time_to_sec,
-)
+from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
 from reprostim.bids.properties import bids_properties_from_ffprobe
 from reprostim.bids.scans import (
     REPROSTIM_COLS,
     InjectMode,
     ScanRecord,
     ScansModel,
+    calc_scan_duration_sec,
     calc_scan_record_kind,
+    calc_scan_start_end_ts,
+    is_scans_file,
     parse_scan_metadata,
     parse_scans_model,
     save_scans_model,
+    upsert_media_row,
 )
 from reprostim.video.audit import find_video_audit_by_timerange
 
@@ -256,21 +254,6 @@ class BiContext(BaseModel):
 ####################################################################
 
 
-def _is_scans_file(path: str) -> bool:
-    """Check if the given path points to a BIDS ``*_scans.tsv`` file.
-
-    Returns ``True`` only when *path* refers to an existing regular file
-    whose name ends with ``_scans.tsv``.
-
-    :param path: Path to test.
-    :type path: str
-    :returns: ``True`` if *path* is an existing ``*_scans.tsv`` file,
-        ``False`` otherwise.
-    :rtype: bool
-    """
-    return os.path.isfile(path) and path.endswith("_scans.tsv")
-
-
 def _calc_media_acq_time(acq_time: str, buffer_before: float) -> str:
     """Compute the dedicated media row's ``acq_time`` (see inject-spec.md Output D).
 
@@ -292,147 +275,6 @@ def _calc_media_acq_time(acq_time: str, buffer_before: float) -> str:
     """
     dt = dt_parse_bids(acq_time) - timedelta(seconds=buffer_before)
     return dt.isoformat(timespec="microseconds")
-
-
-def _upsert_media_row(scans: ScansModel, media_record: ScanRecord) -> None:
-    """Insert or update the dedicated media row for an injected media file.
-
-    Looks up an existing record in ``scans.records`` whose ``filename``
-    equals ``media_record.filename`` (see inject-spec.md Output D /
-    "Insert-or-update (idempotency) and sort order"). If found, it is
-    replaced in place so re-running injection over an already-annotated file
-    updates rather than duplicates the row; otherwise *media_record* is
-    appended.
-
-    :param scans: Parsed scans model to update in place.
-    :type scans: ScansModel
-    :param media_record: Dedicated media row to insert or update with.
-    :type media_record: ScanRecord
-    """
-    for i, existing in enumerate(scans.records):
-        if existing.filename == media_record.filename:
-            scans.records[i] = media_record
-            return
-    scans.records.append(media_record)
-
-
-def _calc_scan_duration_sec(record: ScanRecord) -> Optional[float]:
-    """Calculate scan duration in seconds from a :class:`ScanRecord`.
-
-    Resolution follows the priority order defined in the spec:
-
-    1. ``duration`` from ``_scans.tsv`` when provided.
-    2. ``FrameAcquisitionDuration`` (ms) — most reliable; divided by 1000.
-    3. ``AcquisitionTime`` array of DICOM TM strings —
-       ``(t_last − t_first) + TR`` where ``TR = t_times[1] − t_times[0]``.
-       Requires at least two elements.
-    4. ``RepetitionTime`` (s) × ``NumberOfVolumes``.
-
-    Returns ``None`` and logs a warning when none of the four sources are
-    available or sufficient.
-
-    :param record: Scan record with optional metadata and/or ``duration``.
-    :type record: ScanRecord
-    :returns: Scan duration in seconds, or ``None`` if it cannot be determined.
-    :rtype: Optional[float]
-    """
-
-    # Priority 1: duration specified in _scans.tsv
-    if record.duration is not None:
-        logger.debug(
-            f"Duration from scans.tsv: {record.duration:.3f} s" f" ({record.filename})"
-        )
-        return record.duration
-
-    md = record.metadata
-    if md is None:
-        logger.warning(f"No metadata available for: {record.filename}")
-        return None
-
-    # Priority 2: FrameAcquisitionDuration (ms → seconds)
-    if md.FrameAcquisitionDuration is not None:
-        duration = md.FrameAcquisitionDuration / 1000.0
-        logger.debug(
-            f"Duration from FrameAcquisitionDuration: {duration:.3f} s"
-            f" ({record.filename})"
-        )
-        return duration
-
-    # Priority 3: AcquisitionTime array — (t_last - t_first) + TR
-    if md.AcquisitionTime is not None and len(md.AcquisitionTime) >= 2:
-        times = [dt_time_to_sec(dt_parse_dicom_time(s)) for s in md.AcquisitionTime]
-        tr = times[1] - times[0]
-        duration = times[-1] - times[0] + tr
-        logger.debug(
-            f"Duration from AcquisitionTime array: {duration:.3f} s"
-            f" (TR={tr:.3f} s, {record.filename})"
-        )
-        return duration
-
-    # Priority 4: RepetitionTime × NumberOfVolumes
-    if md.RepetitionTime is not None and md.NumberOfVolumes is not None:
-        duration = md.RepetitionTime * md.NumberOfVolumes
-        logger.debug(
-            f"Duration from RepetitionTime × NumberOfVolumes: {duration:.3f} s"
-            f" ({record.filename})"
-        )
-        return duration
-
-    logger.warning(f"Cannot determine scan duration for: {record.filename}")
-    return None
-
-
-def _calc_scan_start_end_ts(
-    record: ScanRecord,
-    time_offset: float = 0.0,
-    reprostim_tz: Optional[tzinfo] = None,
-    bids_tz: Optional[tzinfo] = None,
-) -> Optional[Tuple[datetime, datetime]]:
-    """Calculate scan start and end timestamps from a :class:`ScanRecord`.
-
-    Parses :attr:`ScanRecord.acq_time` as the scan start datetime, applies
-    timezone conversion from BIDS domain to ReproStim domain (when
-    *reprostim_tz* and *bids_tz* are provided), optionally applies
-    *time_offset*, then derives the end timestamp from
-    :attr:`ScanRecord.duration_sec`.
-
-    Both timestamps are returned as naive :class:`datetime.datetime` objects
-    in the ReproStim timezone, matching the convention used in ``videos.tsv``.
-
-    Returns ``None`` when :attr:`ScanRecord.duration_sec` is ``None``.
-
-    :param record: Scan record with ``acq_time`` and ``duration_sec`` populated.
-    :type record: ScanRecord
-    :param time_offset: Clock offset in seconds added to the start timestamp.
-        Defaults to ``0.0``.
-    :type time_offset: float
-    :param reprostim_tz: ReproStim capture machine timezone
-        (from ``--reprostim-timezone``). When ``None``, no conversion is done.
-    :type reprostim_tz: Optional[datetime.tzinfo]
-    :param bids_tz: BIDS dataset timezone (from ``--bids-timezone``).
-        When ``None``, no conversion is done.
-    :type bids_tz: Optional[datetime.tzinfo]
-    :returns: ``(start_ts, end_ts)`` as naive :class:`datetime.datetime` objects,
-        or ``None`` if the duration is unavailable.
-    :rtype: Optional[Tuple[datetime, datetime]]
-    """
-    if record.duration_sec is None:
-        logger.warning(
-            f"Cannot compute scan timestamps: duration_sec is None"
-            f" ({record.filename})"
-        )
-        return None
-
-    start_dt = dt_parse_bids(record.acq_time)
-
-    if reprostim_tz is not None and bids_tz is not None:
-        start_dt = dt_bids_to_reprostim(start_dt, bids_tz, reprostim_tz)
-
-    if time_offset:
-        start_dt += timedelta(seconds=time_offset)
-
-    end_dt = start_dt + timedelta(seconds=record.duration_sec)
-    return start_dt, end_dt
 
 
 def _calc_media_suffix(va) -> Optional[MediaSuffix]:
@@ -603,7 +445,7 @@ def _call_split_video(
     :param end_ts: Scan end timestamp.
     :type end_ts: datetime
     :returns: The dedicated media :class:`ScanRecord` to insert/update via
-        :func:`_upsert_media_row` on success, or ``None`` when nothing should
+        :func:`upsert_media_row` on success, or ``None`` when nothing should
         be upserted (skipped, dry-run, error, or ``--layout top-stimuli``,
         which isn't supported yet — see inject-spec.md Open Questions #16).
     :rtype: Optional[ScanRecord]
@@ -809,7 +651,7 @@ def _call_split_video(
         acq_time=media_acq_time,
         duration=media_duration,
         # Computed explicitly here (not left to the field default) because
-        # _upsert_media_row may append this record onto scans.records while
+        # upsert_media_row may append this record onto scans.records while
         # _do_inject_scans is still iterating it — Python's list iterator
         # will visit the appended record later in the same loop, and it must
         # already carry the correct kind so kind.is_reprostim_media routes it
@@ -861,7 +703,7 @@ def _do_inject_scans(ctx: BiContext, path: str):
     injection logic.  Non-matching paths are logged as warnings and skipped.
 
     Dedicated media rows (see inject-spec.md Output D) are skipped by the main
-    loop and only touched via :func:`_upsert_media_row`. Every acquisition
+    loop and only touched via :func:`upsert_media_row`. Every acquisition
     row's ``reprostim_*`` columns are unconditionally reset to ``n/a`` before
     that row is (re-)evaluated, regardless of ``--match`` or outcome, which
     migrates files previously annotated by the pre-#276 same-row design.
@@ -875,7 +717,7 @@ def _do_inject_scans(ctx: BiContext, path: str):
     if _is_ignored_path(ctx, path):
         logger.info(f"Ignoring scans file    : {path}")
         return
-    if _is_scans_file(path):
+    if is_scans_file(path):
         logger.info(f"Processing scans file  : {path}")
         if ctx.qr != QrMode.NONE:
             raise NotImplementedError(
@@ -887,7 +729,7 @@ def _do_inject_scans(ctx: BiContext, path: str):
             if sr.kind.is_reprostim_media:
                 # Dedicated media rows (Output D) are never treated as
                 # acquisitions — they have no sidecar/duration/video match of
-                # their own. They're only touched via _upsert_media_row below,
+                # their own. They're only touched via upsert_media_row below,
                 # driven by the acquisition row they correspond to.
                 logger.debug(f"Skipping media row (not an acquisition): {sr.filename}")
                 continue
@@ -909,10 +751,10 @@ def _do_inject_scans(ctx: BiContext, path: str):
                 logger.info(f"Processing scan record : {sr}")
                 sr.metadata = parse_scan_metadata(scans, sr)
                 logger.debug(f"Scan metadata          : {sr.metadata}")
-                sr.duration_sec = _calc_scan_duration_sec(sr)
+                sr.duration_sec = calc_scan_duration_sec(sr)
                 logger.info(f"Scan duration          : {sr.duration_sec} s")
 
-                ts_pair = _calc_scan_start_end_ts(
+                ts_pair = calc_scan_start_end_ts(
                     sr, ctx.time_offset, ctx.reprostim_tz, ctx.bids_tz
                 )
                 start_ts, end_ts = ts_pair if ts_pair else (None, None)
@@ -963,7 +805,7 @@ def _do_inject_scans(ctx: BiContext, path: str):
                             ctx, path, sr, va_records[0], start_ts, end_ts
                         )
                         if media_record is not None:
-                            _upsert_media_row(scans, media_record)
+                            upsert_media_row(scans, media_record)
                 else:
                     if not (start_ts and end_ts):
                         logger.warning(
@@ -1004,7 +846,7 @@ def _do_inject_dir(ctx: BiContext, path: str):
 
     for entry in os.scandir(path):
         if entry.is_file():
-            if _is_scans_file(entry.path):
+            if is_scans_file(entry.path):
                 _do_inject_scans(ctx, entry.path)
         elif entry.is_dir() and ctx.recursive:
             _do_inject_dir(ctx, entry.path)

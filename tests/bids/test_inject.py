@@ -22,13 +22,9 @@ from reprostim.bids.inject import (
     _calc_bids_output_stem,
     _calc_media_acq_time,
     _calc_media_suffix,
-    _calc_scan_duration_sec,
-    _calc_scan_start_end_ts,
     _do_inject_scans_json,
     _find_bids_root,
-    _is_scans_file,
     _load_default_scans_json,
-    _upsert_media_row,
     do_main,
 )
 from reprostim.bids.scans import (
@@ -36,9 +32,7 @@ from reprostim.bids.scans import (
     QR_COLS,
     REPROSTIM_COLS,
     InjectMode,
-    ScanMetadata,
     ScanRecord,
-    ScansModel,
     parse_scans_model,
     save_scans_model,
 )
@@ -64,27 +58,6 @@ BERLIN = ZoneInfo("Europe/Berlin")  # UTC+1 (winter) / UTC+2 (summer)
 # A fixed naive datetime in winter so UTC offset is deterministic (-5 for NY)
 _WINTER_NAIVE = datetime(2025, 1, 15, 12, 0, 0)  # 2025-01-15 12:00:00
 _SUMMER_NAIVE = datetime(2025, 8, 14, 15, 6, 9, 742500)  # 2025-08-14 (DST)
-
-
-# ===========================================================================
-# _is_scans_file
-# ===========================================================================
-
-
-def test_is_scans_file_true(tmp_path):
-    f = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    f.write_text("filename\tacq_time\n")
-    assert _is_scans_file(str(f)) is True
-
-
-def test_is_scans_file_directory_false(tmp_path):
-    assert _is_scans_file(str(tmp_path)) is False
-
-
-def test_is_scans_file_non_matching_name_false(tmp_path):
-    f = tmp_path / "something.tsv"
-    f.write_text("")
-    assert _is_scans_file(str(f)) is False
 
 
 # ===========================================================================
@@ -121,129 +94,6 @@ def test_load_default_scans_json_accepts_str_mode():
 
 
 # ===========================================================================
-# _calc_scan_duration_sec
-# ===========================================================================
-
-
-def test_calc_scan_duration_sec_priority1_frame_acquisition():
-    # 500 ms → 0.5 s
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(FrameAcquisitionDuration=500.0),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(0.5)
-
-
-def test_calc_scan_duration_sec_priority2_acquisition_time():
-    # 3 volumes with TR=2 s: times 0, 2, 4 s → duration = (4-0)+2 = 6 s
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(AcquisitionTime=["120000", "120002", "120004"]),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(6.0)
-
-
-def test_calc_scan_duration_sec_priority2_single_element_falls_through():
-    # Single AcquisitionTime element → insufficient for Priority 2; falls to Priority 3
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(
-            AcquisitionTime=["120000"], RepetitionTime=2.0, NumberOfVolumes=10
-        ),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(20.0)
-
-
-def test_calc_scan_duration_sec_priority3_tr_times_volumes():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(RepetitionTime=2.5, NumberOfVolumes=8),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(20.0)
-
-
-def test_calc_scan_duration_sec_no_metadata_returns_none():
-    r = ScanRecord(filename="func/test_bold.nii.gz", acq_time="2025-01-15T12:00:00")
-    assert _calc_scan_duration_sec(r) is None
-
-
-def test_calc_scan_duration_sec_no_metadata_uses_duration_column():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz", acq_time="2025-01-15T12:00:00", duration=12.5
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(12.5)
-
-
-def test_calc_scan_duration_sec_falls_back_to_duration_column():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration=11.0,
-        metadata=ScanMetadata(AcquisitionTime=["120000"]),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(11.0)
-
-
-# ===========================================================================
-# _calc_scan_start_end_ts
-# ===========================================================================
-
-
-def test_calc_scan_start_end_ts_basic():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=300.0,
-    )
-    result = _calc_scan_start_end_ts(r)
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 0)
-    assert end == datetime(2025, 1, 15, 12, 5, 0)
-
-
-def test_calc_scan_start_end_ts_time_offset():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=300.0,
-    )
-    result = _calc_scan_start_end_ts(r, time_offset=10.0)
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 10)
-    assert end == datetime(2025, 1, 15, 12, 5, 10)
-
-
-def test_calc_scan_start_end_ts_timezone_conversion():
-    # BIDS acq_time stored as UTC 17:00; ReproStim is NY (UTC-5 in January)
-    # Expected: start shifted to NY 12:00
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T17:00:00",
-        duration_sec=60.0,
-    )
-    result = _calc_scan_start_end_ts(r, reprostim_tz=NY, bids_tz=ZoneInfo("UTC"))
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 0)
-    assert end == datetime(2025, 1, 15, 12, 1, 0)
-
-
-def test_calc_scan_start_end_ts_none_duration_returns_none():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=None,
-    )
-    assert _calc_scan_start_end_ts(r) is None
-
-
-# ===========================================================================
 # _calc_media_acq_time
 # ===========================================================================
 
@@ -256,43 +106,6 @@ def test_calc_media_acq_time_subtracts_buffer_before():
 def test_calc_media_acq_time_always_microsecond_precision():
     result = _calc_media_acq_time("2025-08-14T15:06:09", 5.0)
     assert result == "2025-08-14T15:06:04.000000"
-
-
-# ===========================================================================
-# _upsert_media_row
-# ===========================================================================
-
-
-def test_upsert_media_row_appends_when_not_found():
-    scans = ScansModel(
-        path="x.tsv",
-        records=[ScanRecord(filename="func/a_bold.nii.gz", acq_time="t")],
-    )
-    media = ScanRecord(filename="func/a_recording-reprostim_video.mkv", acq_time="t2")
-    _upsert_media_row(scans, media)
-    assert len(scans.records) == 2
-    assert scans.records[-1] is media
-
-
-def test_upsert_media_row_updates_in_place_when_found():
-    existing = ScanRecord(
-        filename="func/a_recording-reprostim_video.mkv",
-        acq_time="old",
-        reprostim_path="old.mkv",
-    )
-    scans = ScansModel(
-        path="x.tsv",
-        records=[ScanRecord(filename="func/a_bold.nii.gz", acq_time="t"), existing],
-    )
-    updated = ScanRecord(
-        filename="func/a_recording-reprostim_video.mkv",
-        acq_time="new",
-        reprostim_path="new.mkv",
-    )
-    _upsert_media_row(scans, updated)
-    assert len(scans.records) == 2
-    assert scans.records[1] is updated
-    assert scans.records[1].reprostim_path == "new.mkv"
 
 
 # ===========================================================================
@@ -1216,7 +1029,7 @@ def _tsv_rows(path: Path) -> dict:
 
 
 def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
-    """Regression: a media row appended mid-loop (via _upsert_media_row) must
+    """Regression: a media row appended mid-loop (via upsert_media_row) must
     not be revisited by the same `for sr in scans.records` loop as if it were
     an acquisition. Python's list iterator does visit items appended during
     iteration, so the newly built media ScanRecord's `kind` must be set
