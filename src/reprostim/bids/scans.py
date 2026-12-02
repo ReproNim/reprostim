@@ -10,7 +10,9 @@ See .ai/bids/inject-spec.md for the full specification.
 """
 
 import contextlib
+import csv
 import io
+import json
 import logging
 import os
 import re
@@ -64,7 +66,7 @@ class ScanRecordKind(str, Enum):
     dedicated ReproStim media rows (Output A, see inject-spec.md Output D)
     and any other/unrecognized row type (e.g. a future
     ``_events.tsv``/``_physio.tsv``). Computed once, from a raw filename, via
-    :func:`_calc_scan_record_kind` — see :attr:`ScanRecord.kind`. Replaces the
+    :func:`calc_scan_record_kind` — see :attr:`ScanRecord.kind`. Replaces the
     earlier ad hoc ``_is_media_row(filename)`` boolean check with a single,
     inspectable classification reused everywhere a row's type matters.
     """
@@ -153,7 +155,7 @@ class ScanRecord(BaseModel):
     kind: ScanRecordKind = Field(
         default=ScanRecordKind.UNKNOWN,
         description="Classification of this row's filename (NIfTI vs. ReproStim "
-        "media vs. other). Computed once via _calc_scan_record_kind(filename) "
+        "media vs. other). Computed once via calc_scan_record_kind(filename) "
         "when a ScanRecord is parsed/built — not auto-recomputed if filename "
         "changes afterwards.",
     )
@@ -233,10 +235,10 @@ class ScansModel(BaseModel):
 
 
 # Specify ordered list of basic _scans.tsv columns used by bids-inject tool
-_BASIC_COLS = ["filename", "acq_time", "duration"]
+BASIC_COLS = ["filename", "acq_time", "duration"]
 
 # Ordered list of reprostim_* annotation columns read from and written to _scans.tsv.
-_REPROSTIM_COLS = [
+REPROSTIM_COLS = [
     "reprostim_path",
     "reprostim_offset",
     "reprostim_buffer_before",
@@ -245,7 +247,7 @@ _REPROSTIM_COLS = [
     "video_framecount",
 ]
 
-_QR_COLS = [
+QR_COLS = [
     "qr_count",
     "qr_first_trigger_offset",
     "qr_first_trigger_abstime",
@@ -306,8 +308,8 @@ def _get_mode_cols(inject_mode: InjectMode) -> List[str]:
     """
 
     _cols_map = {
-        InjectMode.REPROSTIM: _REPROSTIM_COLS,
-        InjectMode.QR: _QR_COLS,
+        InjectMode.REPROSTIM: REPROSTIM_COLS,
+        InjectMode.QR: QR_COLS,
     }
 
     return _cols_map[InjectMode(inject_mode)]
@@ -319,7 +321,7 @@ def _get_mode_cols(inject_mode: InjectMode) -> List[str]:
 _MEDIA_FILENAME_RE = re.compile(r"_recording-reprostim_(video|audio|audiovideo)\.mkv$")
 
 
-def _calc_scan_record_kind(filename: str) -> ScanRecordKind:
+def calc_scan_record_kind(filename: str) -> ScanRecordKind:
     """Classify a ``_scans.tsv`` ``filename`` value into a :class:`ScanRecordKind`.
 
     Backs :attr:`ScanRecord.kind`. Dedicated ReproStim media rows (the
@@ -355,7 +357,7 @@ def _open_dataset_file(path: str, encoding: str = "utf-8", newline=None):
     a plain :func:`open` call when the package is not present.
 
     The adapter is read-only; callers that need to *write* a file (e.g.
-    :func:`_save_scans_model`) use a plain :func:`open` call directly.
+    :func:`save_scans_model`) use a plain :func:`open` call directly.
 
     :param path: Path to the file to open.
     :type path: str
@@ -393,3 +395,255 @@ def _open_dataset_file(path: str, encoding: str = "utf-8", newline=None):
             yield f
         finally:
             f.close()
+
+
+def _calc_sidecar_json(sr: ScanRecord) -> Optional[str]:
+    """Derive a scan record's JSON sidecar filename from its ``filename`` and ``kind``.
+
+    Sidecar naming follows the same convention as the record's own file
+    extension:
+
+    - NIfTI rows (``NIFTI_GZ``/``NIFTI``) — standard BIDS convention: the
+      NIfTI extension (``.nii.gz`` or ``.nii``) is replaced by ``.json``
+      (e.g. ``*_bold.nii.gz`` -> ``*_bold.json``).
+    - ReproStim media rows (``REPROSTIM_VIDEO``/``REPROSTIM_AUDIO``/
+      ``REPROSTIM_AUDIOVIDEO``) — the ``.mkv`` extension is replaced by
+      ``.json`` (see inject-spec.md Output B).
+    - ``UNKNOWN`` — no sidecar naming convention is known; returns ``None``.
+
+    :param sr: Scan record whose JSON sidecar filename to derive.
+    :type sr: ScanRecord
+    :returns: Sidecar filename, relative in the same way as
+        :attr:`ScanRecord.filename`, or ``None`` when *sr*'s ``kind`` has no
+        known sidecar naming convention.
+    :rtype: Optional[str]
+    """
+    filename = sr.filename
+    if sr.kind == ScanRecordKind.NIFTI_GZ:
+        return filename[: -len(".nii.gz")] + ".json"
+    if sr.kind == ScanRecordKind.NIFTI:
+        return filename[: -len(".nii")] + ".json"
+    if sr.kind.is_reprostim_media:
+        return filename[: -len(".mkv")] + ".json"
+
+    logger.warning(f"Cannot derive JSON sidecar path from: {filename}")
+    return None
+
+
+def parse_scan_metadata(
+    model: ScansModel, record: ScanRecord
+) -> Optional[ScanMetadata]:
+    """Parse BIDS JSON sidecar metadata for a given scan record.
+
+    Locates the JSON sidecar via :func:`_calc_sidecar_json`, resolved
+    relative to the directory containing the ``*_scans.tsv`` file.
+
+    The four duration-relevant keys (``FrameAcquisitionDuration``,
+    ``AcquisitionTime``, ``RepetitionTime``, ``NumberOfVolumes``) are
+    mapped to typed fields on :class:`ScanMetadata`; all remaining keys are
+    stored verbatim in :attr:`ScanMetadata.extra`.
+
+    :param model: Parent :class:`ScansModel` whose ``path`` is used to
+        resolve the sidecar location.
+    :type model: ScansModel
+    :param record: Scan record whose JSON sidecar to parse.
+    :type record: ScanRecord
+    :returns: Parsed :class:`ScanMetadata` when the sidecar exists and can
+        be read, ``None`` otherwise.
+    :rtype: Optional[ScanMetadata]
+    """
+    if not record.kind.is_nifti:
+        logger.warning(f"Skipping non-NIfTI scan record: {record.filename}")
+        return None
+
+    json_name = _calc_sidecar_json(record)
+    if json_name is None:
+        logger.warning(f"Cannot derive JSON sidecar path for: {record.filename}")
+        return None
+
+    scans_dir = os.path.dirname(os.path.abspath(model.path))
+    json_path = os.path.join(scans_dir, json_name)
+
+    if not os.path.isfile(json_path):
+        logger.warning(f"JSON sidecar not found: {json_path}")
+        return None
+
+    with _open_dataset_file(json_path) as f:
+        data = json.load(f)
+
+    # Per-volume AcquisitionTime array lives under time.samples, not at the
+    # top level (which holds only the first volume's time as a plain string).
+    acq_time_list: Optional[List[str]] = (
+        data.get("time", {}).get("samples", {}).get("AcquisitionTime")
+    )
+
+    known_keys = {
+        "TaskName",
+        "FrameAcquisitionDuration",
+        "RepetitionTime",
+        "NumberOfVolumes",
+    }
+    return ScanMetadata(
+        TaskName=data.get("TaskName"),
+        FrameAcquisitionDuration=data.get("FrameAcquisitionDuration"),
+        AcquisitionTime=acq_time_list,
+        RepetitionTime=data.get("RepetitionTime"),
+        NumberOfVolumes=data.get("NumberOfVolumes"),
+        extra={k: v for k, v in data.items() if k not in known_keys},
+    )
+
+
+def parse_scans_model(
+    path: str, inject_mode: InjectMode = InjectMode.REPROSTIM
+) -> ScansModel:
+    """Parse a ``*_scans.tsv`` file and return a :class:`ScansData` instance.
+
+    Reads a tab-separated BIDS scans file. The columns ``filename`` and
+    ``acq_time`` are required. ``duration`` is optional and parsed as float;
+    absent/``'n/a'``/empty values become ``None``. Each record's ``kind`` is
+    computed once here, from its raw ``filename``, via
+    :func:`calc_scan_record_kind`.
+
+    Annotation columns owned by *inject_mode* (see :func:`_get_mode_cols`)
+    are managed by the model and excluded from :attr:`ScanRecord.extra`;
+    all other non-basic columns, including those owned by other modes, are
+    kept verbatim in :attr:`ScanRecord.extra` so they round-trip unchanged.
+
+    :param path: Absolute or relative path to a ``*_scans.tsv`` file.
+    :type path: str
+    :param inject_mode: Injection mode whose annotation columns are managed.
+        Defaults to :attr:`InjectMode.REPROSTIM`.
+    :type inject_mode: InjectMode
+    :returns: Parsed scans data containing the file path and one
+        :class:`ScanRecord` per data row.
+    :rtype: ScansModel
+    :raises FileNotFoundError: If *path* does not exist.
+    :raises KeyError: If a required column (``filename`` or ``acq_time``) is
+        missing from the TSV header.
+    """
+    _known = set(BASIC_COLS) | set(_get_mode_cols(inject_mode))
+
+    records: List[ScanRecord] = []
+    raw_content: Optional[str] = None
+    # cache file content
+    with _open_dataset_file(path, newline="") as f:
+        raw_content = f.read()
+
+    reader = csv.DictReader(io.StringIO(raw_content), delimiter="\t")
+    for row in reader:
+        records.append(
+            ScanRecord(
+                filename=row["filename"],
+                acq_time=row["acq_time"],
+                duration=_parse_bids_float(row.get("duration")),
+                kind=calc_scan_record_kind(row["filename"]),
+                extra={k: v for k, v in row.items() if k not in _known},
+                reprostim_path=_parse_bids_str(row.get("reprostim_path")),
+                reprostim_offset=_parse_bids_float(row.get("reprostim_offset")),
+                reprostim_buffer_before=_parse_bids_float(
+                    row.get("reprostim_buffer_before")
+                ),
+                reprostim_buffer_after=_parse_bids_float(
+                    row.get("reprostim_buffer_after")
+                ),
+                qr_count=_parse_bids_int(row.get("qr_count")),
+                qr_first_trigger_offset=_parse_bids_float(
+                    row.get("qr_first_trigger_offset")
+                ),
+                qr_first_trigger_abstime=_parse_bids_str(
+                    row.get("qr_first_trigger_abstime")
+                ),
+                reprostim_isotime_start=_parse_bids_str(
+                    row.get("reprostim_isotime_start")
+                ),
+                video_framecount=_parse_bids_int(row.get("video_framecount")),
+            )
+        )
+    logger.debug(f"Parsed {len(records)} scan records from: {path}")
+    return ScansModel(path=path, records=records, orig_content=raw_content)
+
+
+def save_scans_model(
+    model: ScansModel, inject_mode: InjectMode = InjectMode.REPROSTIM
+) -> None:
+    """Write :class:`ScansModel` records back to the ``*_scans.tsv`` file.
+
+    Derives column order from the already-parsed model data: ``filename`` and
+    ``acq_time`` first, then any extra columns (in their original order from
+    :attr:`ScanRecord.extra`), then the annotation columns owned by
+    *inject_mode* (see :func:`_get_mode_cols`) appended on the right.  Only
+    the owned columns are written from :class:`ScanRecord` fields; columns
+    owned by other modes are written verbatim from :attr:`ScanRecord.extra`.
+    ``None`` field values are serialised as ``'n/a'`` via
+    :func:`_format_bids_str`.
+
+    The content is serialised in memory first and compared against
+    :attr:`ScansModel.orig_content`; if identical, the write is skipped
+    entirely, so an unchanged file (including a git-annex symlink) is left
+    untouched.  After a successful write, :attr:`ScansModel.orig_content` is
+    updated to the new content, so saving the same model again is a no-op.
+    A model with no ``orig_content`` (e.g. not loaded via
+    :func:`parse_scans_model`) is always written.
+
+    :param model: Scans model to persist.  :attr:`~ScansModel.path` must be
+        writable, or removable if it is a read-only git-annex symlink.
+    :type model: ScansModel
+    :param inject_mode: Injection mode whose annotation columns are written
+        from record fields. Must match the mode the model was parsed with.
+        Defaults to :attr:`InjectMode.REPROSTIM`.
+    :type inject_mode: InjectMode
+    """
+    mode_cols = _get_mode_cols(inject_mode)
+    # Derive extra column names from the first record (order preserved by dict).
+    extra_cols = list(model.records[0].extra.keys()) if model.records else []
+    fieldnames = BASIC_COLS + extra_cols + [c for c in mode_cols if c not in extra_cols]
+
+    rows = []
+    for record in model.records:
+        row = {
+            "filename": record.filename,
+            "acq_time": record.acq_time,
+            "duration": _format_bids_str(record.duration),
+            **record.extra,
+            **{c: _format_bids_str(getattr(record, c)) for c in mode_cols},
+        }
+        rows.append(row)
+
+    # first serialize content to str
+    out_str = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        out_str,
+        fieldnames=fieldnames,
+        delimiter="\t",
+        extrasaction="ignore",
+        lineterminator="\n",
+    )
+    writer.writeheader()
+    writer.writerows(rows)
+
+    # skip the write if content is unchanged:
+    new_content = out_str.getvalue()
+    if new_content == model.orig_content:
+        logger.debug(
+            f"Skip saving {len(rows)} scan records to: {model.path} as "
+            f"nothing to update"
+        )
+        return
+
+    # `_scans.tsv` can itself be annexed (a DataLad dataset may annex any file
+    # by .gitattributes policy, not only large binaries), in which case it is
+    # a read-only symlink into .git/annex/objects/ and a plain open(..., "w")
+    # raises PermissionError. Since this function always rewrites the entire
+    # file's content, remove any existing file/symlink first — os.remove()
+    # unlinks the symlink without touching the annex object — mirroring the
+    # --overwrite force remedy used for Output A/B media files.
+    if os.path.lexists(model.path):
+        os.remove(model.path)
+
+    with open(model.path, "w", newline="", encoding="utf-8") as f:
+        f.write(new_content)
+
+    # also update content in model after file saved
+    model.orig_content = new_content
+
+    logger.debug(f"Saved {len(rows)} scan records to: {model.path}")

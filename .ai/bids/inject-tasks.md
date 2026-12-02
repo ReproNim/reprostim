@@ -55,15 +55,15 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Parse `_scans.tsv` (`filename` + `acq_time` columns)
 - [x] Parse optional `duration` column as `float` into `ScanRecord.duration`; missing, empty or
       `n/a` → `None` (issue #281)
-- [x] `_BASIC_COLS` constant (`filename`, `acq_time`, `duration`), used by both
-      `_parse_scans_model` (known columns, not stored in `extra`) and `_save_scans_model`
+- [x] `BASIC_COLS` constant (`filename`, `acq_time`, `duration`), used by both
+      `parse_scans_model` (known columns, not stored in `extra`) and `save_scans_model`
       (leading column order)
 - [x] Skip rewriting `_scans.tsv` when content is unchanged: `ScansModel.orig_content`
-      (raw file content, `repr=False`) is kept on parse; `_save_scans_model` builds the new
+      (raw file content, `repr=False`) is kept on parse; `save_scans_model` builds the new
       content in memory, returns early if it equals `orig_content`, and updates
       `orig_content` after each actual write. Leaves unchanged annexed files (symlinks) alone.
 - [x] Apply `--match` regex to filter scan records
-- [x] `_open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `_parse_scans_model` and `_parse_scan_metadata`
+- [x] `_open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `parse_scans_model` and `parse_scan_metadata`
 - [x] `DATALAD_FUSE_AVAILABLE` — module-level bool set at import time; logged via `logger.debug`
 - [ ] Filter: skip non-functional scans (those not starting with `func/`)
 - [ ] Filter: skip single-volume acquisitions (4th NIfTI dimension < 2)
@@ -193,11 +193,11 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Add `ScansModel` / `ScanRecord` fields for the four annotation columns
 - [x] `ScanRecordKind` enum (`NIFTI_GZ`/`NIFTI`/`REPROSTIM_VIDEO`/`REPROSTIM_AUDIO`/
       `REPROSTIM_AUDIOVIDEO`/`UNKNOWN`) with `is_reprostim_media`/`is_nifti` convenience
-      properties; `_calc_scan_record_kind(filename)` classifier — supersedes the earlier ad
+      properties; `calc_scan_record_kind(filename)` classifier — supersedes the earlier ad
       hoc `_is_media_row(filename)` boolean helper
 - [x] `ScanRecord.kind` is a **plain stored field** (default `ScanRecordKind.UNKNOWN`), not a
       pydantic `computed_field` — computed explicitly, once, at each of the two production
-      construction sites (`_parse_scans_model` for every parsed row; `_call_split_video` for
+      construction sites (`parse_scans_model` for every parsed row; `_call_split_video` for
       the media row it builds), not auto-re-derived from `filename` on every access
 - [x] `_call_split_video` sets `kind` explicitly on the media row it builds — required because
       `_upsert_media_row` may append it onto `scans.records` while `_do_inject_scans`'s
@@ -225,7 +225,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       the whole row
 - [x] Upsert by `filename`: update the existing media row in place if one is found in the
       model, else append a new `ScanRecord` (handles re-runs without duplicating rows)
-- [x] Sort `ScansModel.records` by parsed `acq_time` ascending (stable) before `_save_scans_model`
+- [x] Sort `ScansModel.records` by parsed `acq_time` ascending (stable) before `save_scans_model`
       writes the file — runs once per `_do_inject_scans` call, after all rows are processed
 - [x] Preserve all existing columns; append new ones to the right
 - [x] Skip write-back in `--dry-run` mode
@@ -313,24 +313,24 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `_calc_media_suffix` — audio only → `_audio`
 - [x] `_calc_media_suffix` — both → `_audiovideo`
 - [x] `_calc_media_suffix` — neither → `None`
-- [x] `_calc_scan_record_kind` — `.nii.gz`/`.nii`/`_recording-reprostim_video.mkv`/
+- [x] `calc_scan_record_kind` — `.nii.gz`/`.nii`/`_recording-reprostim_video.mkv`/
       `_recording-reprostim_audio.mkv`/`_recording-reprostim_audiovideo.mkv`/other → correct
       `ScanRecordKind`
 - [x] `ScanRecordKind.is_reprostim_media` / `.is_nifti` — correct for all six values
 - [x] `ScanRecord.kind` — plain field defaulting to `ScanRecordKind.UNKNOWN` when not passed to
       the constructor (not auto-derived from `filename`); explicit `kind=...` is honored
-- [x] `_parse_scans_model` — computes `kind` correctly for each parsed row via
-      `_calc_scan_record_kind(row["filename"])`
+- [x] `parse_scans_model` — computes `kind` correctly for each parsed row via
+      `calc_scan_record_kind(row["filename"])`
 - [x] `_calc_sidecar_json(sr: ScanRecord)` — derives the JSON sidecar filename from `sr.kind`:
       `.nii.gz`/`.nii` → `.json` for `NIFTI_GZ`/`NIFTI` (existing logic, now `kind`-dispatched
       instead of re-checking the filename suffix); `.mkv` → `.json` for any `REPROSTIM_*` kind
       (mirrors the NIfTI logic for dedicated media rows); `None` (+ warning) for `UNKNOWN`.
-      `_parse_scan_metadata` now delegates to it instead of inlining the extension-stripping
+      `parse_scan_metadata` now delegates to it instead of inlining the extension-stripping
 - [x] `ScanMetadata.TaskName` — defaults to `None`
 - [x] `ScanMetadata.TaskName` — stores task name string when set
-- [x] `_parse_scan_metadata` — reads `TaskName` from JSON sidecar when present
-- [x] `_parse_scan_metadata` — `TaskName` is `None` when key absent from sidecar
-- [x] `_parse_scan_metadata` — `TaskName` is NOT stored in `extra` (it is a known key)
+- [x] `parse_scan_metadata` — reads `TaskName` from JSON sidecar when present
+- [x] `parse_scan_metadata` — `TaskName` is `None` when key absent from sidecar
+- [x] `parse_scan_metadata` — `TaskName` is NOT stored in `extra` (it is a known key)
 - [x] `_calc_scan_duration_sec` — Priority 1: `FrameAcquisitionDuration` (ms → sec)
 - [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` array (2+ elements)
 - [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` with single element → falls through
@@ -409,30 +409,30 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `_parse_bids_float` — valid float string, integer string, `n/a`, `None`, empty string
 - [x] `_parse_bids_str` — valid string, `n/a`, `None`, empty string
 - [x] `_format_bids_str` — `None` → `"n/a"`, float, string passthrough, zero
-- [x] `_REPROSTIM_COLS` — constant exported and used in both parse and save
-- [x] `_parse_scans_model` — `reprostim_*` columns absent → fields default to `None`
-- [x] `_parse_scans_model` — `reprostim_*` columns present → fields populated correctly
-- [x] `_parse_scans_model` — `n/a` values → fields parse to `None`
-- [x] `_parse_scans_model` — `reprostim_*` columns NOT stored in `extra`
-- [x] `_save_scans_model` — appends `reprostim_*` columns after existing columns
-- [x] `_save_scans_model` — `None` values written as `"n/a"`
-- [x] `_save_scans_model` — existing extra columns preserved
-- [x] `_save_scans_model` — `reprostim_*` columns appear in `_REPROSTIM_COLS` order
-- [x] `_parse_scans_model` — `duration` parsed as `float`
+- [x] `REPROSTIM_COLS` — constant exported and used in both parse and save
+- [x] `parse_scans_model` — `reprostim_*` columns absent → fields default to `None`
+- [x] `parse_scans_model` — `reprostim_*` columns present → fields populated correctly
+- [x] `parse_scans_model` — `n/a` values → fields parse to `None`
+- [x] `parse_scans_model` — `reprostim_*` columns NOT stored in `extra`
+- [x] `save_scans_model` — appends `reprostim_*` columns after existing columns
+- [x] `save_scans_model` — `None` values written as `"n/a"`
+- [x] `save_scans_model` — existing extra columns preserved
+- [x] `save_scans_model` — `reprostim_*` columns appear in `REPROSTIM_COLS` order
+- [x] `parse_scans_model` — `duration` parsed as `float`
       (`test_parse_scans_model_duration_parsed_as_float`)
 - [x] `_calc_scan_duration_sec` — `duration` column used without sidecar metadata, and takes
       priority over sidecar metadata
       (`test_calc_scan_duration_sec_no_metadata_uses_duration_column`,
       `test_calc_scan_duration_sec_falls_back_to_duration_column`)
-- [x] `_parse_scans_model` — raw file content stored in `orig_content`
+- [x] `parse_scans_model` — raw file content stored in `orig_content`
       (`test_parse_scans_model_stores_orig_content`)
-- [x] `_save_scans_model` — unchanged content → no write, annex symlink stays a symlink
+- [x] `save_scans_model` — unchanged content → no write, annex symlink stays a symlink
       (`test_save_scans_model_unchanged_content_skips_write`)
-- [x] `_save_scans_model` — `orig_content` updated after write; saving the same model twice
+- [x] `save_scans_model` — `orig_content` updated after write; saving the same model twice
       opens the file only once (`test_save_scans_model_second_save_skipped`)
-- [x] `_save_scans_model` — changed record after load → file written
+- [x] `save_scans_model` — changed record after load → file written
       (`test_save_scans_model_changed_record_is_written`)
-- [x] `_save_scans_model` — model built without `orig_content` → always written
+- [x] `save_scans_model` — model built without `orig_content` → always written
       (`test_save_scans_model_without_orig_content_always_writes`)
 - [ ] Integration: media row `duration` equals `SplitResult.buffer_duration` after injection
 

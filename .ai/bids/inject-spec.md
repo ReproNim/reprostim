@@ -117,11 +117,11 @@ the issue.
 
 Every `ScanRecord` carries a `kind: ScanRecordKind` field. Unlike a pydantic computed
 property, `kind` is a **plain stored field computed once, explicitly, at the point a
-`ScanRecord` is built** — via `_calc_scan_record_kind(filename)` — rather than re-derived
+`ScanRecord` is built** — via `calc_scan_record_kind(filename)` — rather than re-derived
 automatically every time `filename` is read. There are exactly two production call sites that
 must compute it explicitly:
 
-1. `_parse_scans_model` — for every row read from an existing `_scans.tsv` file.
+1. `parse_scans_model` — for every row read from an existing `_scans.tsv` file.
 2. `_call_split_video` — for the dedicated media `ScanRecord` it builds on a successful
    injection (see Insert-or-update below).
 
@@ -163,7 +163,7 @@ Two convenience properties group these for the checks that matter downstream:
 the extension of `sr.filename` with `.json` according to `sr.kind`: `.nii.gz` → `.json` for
 `NIFTI_GZ`, `.nii` → `.json` for `NIFTI`, and `.mkv` → `.json` for any `REPROSTIM_*` kind (the
 same convention as Output B's sidecar next to the injected media file). Returns `None` (with a
-warning) for `UNKNOWN`. `_parse_scan_metadata` calls this to locate an acquisition row's
+warning) for `UNKNOWN`. `parse_scan_metadata` calls this to locate an acquisition row's
 `*_bold.json` (etc.); the same helper works unchanged if something later needs to read a
 ReproStim media row's own sidecar JSON by its `kind` rather than duplicating the extension logic.
 
@@ -999,18 +999,18 @@ The columns used by `bids-inject`:
 
 Other columns (`operator`, `randstr`, etc.) are ignored on read.
 
-After processing all scan records, `bids-inject` calls `_save_scans_model` to rewrite the
+After processing all scan records, `bids-inject` calls `save_scans_model` to rewrite the
 `_scans.tsv` file with `reprostim_*` annotation columns appended (see Output D above), and
 with a dedicated row inserted/updated per successful injection, sorted by `acq_time`.
-Write-back is skipped in `--dry-run` mode.  The basic columns are listed in the `_BASIC_COLS`
+Write-back is skipped in `--dry-run` mode.  The basic columns are listed in the `BASIC_COLS`
 constant (`filename`, `acq_time`, `duration`), which both parsing and saving use.
-`_save_scans_model` writes the `_BASIC_COLS` first, then the existing `ScanRecord.extra` keys
-(in their original column order), then any `_REPROSTIM_COLS` not already present.
+`save_scans_model` writes the `BASIC_COLS` first, then the existing `ScanRecord.extra` keys
+(in their original column order), then any `REPROSTIM_COLS` not already present.
 It uses `csv.DictWriter` with `extrasaction="ignore"` and Unix line endings (`\n`).
 The `duration` column is therefore always written, `n/a` where the value is unknown.
 
-**Skip unchanged writes:** `_parse_scans_model` keeps the raw file content in
-`ScansModel.orig_content` (`repr=False`). `_save_scans_model` builds the new content in
+**Skip unchanged writes:** `parse_scans_model` keeps the raw file content in
+`ScansModel.orig_content` (`repr=False`). `save_scans_model` builds the new content in
 memory first and compares it with `orig_content`; if they are identical, the file is not
 touched at all. This matters because a rewrite of an annexed `_scans.tsv` replaces its
 git-annex symlink with a regular file. After each actual write, `orig_content` is set to the
@@ -1080,7 +1080,7 @@ A `logger.debug` message is emitted immediately to indicate availability.
 ### `_open_dataset_file(path, encoding, newline)` (context manager)
 
 A read-only context manager used wherever `bids-inject` opens a text file
-for reading (`_parse_scans_model` for the TSV, `_parse_scan_metadata` for the
+for reading (`parse_scans_model` for the TSV, `parse_scan_metadata` for the
 JSON sidecar).
 
 **Behaviour:**
@@ -1098,7 +1098,7 @@ risk double-yielding.  Setup errors are caught before the `yield`; once the
 file object is yielded, any exception from the caller's `with`-block propagates
 normally.
 
-**Write path:** `_save_scans_model` always rewrites `_scans.tsv` in full on every non-dry-run
+**Write path:** `save_scans_model` always rewrites `_scans.tsv` in full on every non-dry-run
 invocation, so before opening it removes any existing file/symlink first
 (`os.path.lexists(model.path)` → `os.remove(model.path)`), then writes a fresh regular file
 with plain `open()`. This mirrors the `--overwrite force` remedy from the git-annex / DataLad
