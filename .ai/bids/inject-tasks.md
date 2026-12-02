@@ -276,7 +276,9 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 
 ## Tests and Code Coverage
 
-Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audiocodes.py` pattern).
+Test file locations (mirroring the modules under `src/reprostim/bids/`):
+`tests/bids/test_inject.py`, `tests/bids/test_scans.py`, `tests/bids/test_dt.py`, with shared
+helpers in `tests/bids/helpers.py`; CLI tests in `tests/cli/test_cmd_bids_inject.py`.
 
 ### Datetime / Timezone API (`dt_` functions)
 
@@ -407,6 +409,8 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 
 #### Unit tests (helpers + parse/save APIs)
 - [x] `_parse_bids_float` — valid float string, integer string, `n/a`, `None`, empty string
+- [x] `_parse_bids_int` — valid integer strings, `n/a`, `None`, empty string, non-integer raises
+- [x] `_get_mode_cols` — columns per mode (enum or string), unknown mode raises, no overlap
 - [x] `_parse_bids_str` — valid string, `n/a`, `None`, empty string
 - [x] `_format_bids_str` — `None` → `"n/a"`, float, string passthrough, zero
 - [x] `REPROSTIM_COLS` — constant exported and used in both parse and save
@@ -558,7 +562,7 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 
 | Module | Target | Current |
 |---|---|---|
-| `bids/inject.py` — `dt_` API functions | 100% | **100%** ✓ |
+| `bids/dt.py` — `dt_` API functions | 100% | **100%** ✓ |
 | `bids/inject.py` — internal helpers | ≥ 90% | 0% (pending) |
 | `bids/inject.py` — overall | ≥ 80% | 34% (pending) |
 | `cli/cmd_bids_inject.py` | ≥ 80% | 0% (pending) |

@@ -233,7 +233,7 @@ real dates leak through that column (Open Question #4).
 1. Resolve PATHS → list of _scans.tsv files (same walker as bids-inject; --recursive, --ignore-path).
 2. Validate options: --anonymize-dates offset requires --date-offset; dataset exists.
 3. For each _scans.tsv:
-   a. Parse it with the bids-inject scans model; select media rows
+   a. Parse it with the scans model (`bids/scans.py`); select media rows
       (kind.is_reprostim_media) whose filename matches --match.
    b. For each media row:
       i.   Resolve the media file path; missing → error for this row, continue.
@@ -269,7 +269,7 @@ real dates leak through that column (Open Question #4).
 |----------------------------------------------|-------------------------------------------------------------------------------------------------|
 | `src/reprostim/bids/qr_inject.py`            | `do_main(...)`, `QiContext` (mirrors `BiContext`/`BsiContext`), `_do_qr_inject_*` helpers.        |
 | `src/reprostim/cli/cmd_bids_qr_inject.py`    | Click command `bids-qr-inject`; propagate the result with `ctx.exit(res)` ([exit-codes-spec.md](../cli/exit-codes-spec.md)). Registered in `entrypoint.py`. |
-| Reuse                                        | `bids/inject.py` scans model & walker (`ScanRecord`, `ScanRecordKind`), `qr/parse.py` (`QrRecord`, `qr-parse` API), `video/media_info.py` + `bids/properties.py` (duration/framecount), `bids/media.py`. If helpers are private to `inject.py`, extract the shared ones instead of duplicating. |
+| Reuse                                        | `bids/scans.py` scans model (`ScanRecord`, `ScanRecordKind`, `parse_scans_model`, `save_scans_model`), `bids/dt.py`, `bids/inject.py` walker, `qr/parse.py` (`QrRecord`, `qr-parse` API), `video/media_info.py` + `bids/properties.py` (duration/framecount), `bids/media.py`. If helpers are private to `inject.py` or `scans.py`, make public or extract the shared ones instead of duplicating. |
 | `src/reprostim/assets/bids/events.json`      | Data dictionary asset (C); `scans.json` extended (D).                                           |
 | Config schema                                | `bids_qr_inject` class/slot in `config.linkml.yaml`, regenerate model and JSON schema.            |
 | Docs                                         | `docs/source/cli/bids-qr-inject.rst` (+ `cli/index.rst`), changelog; `.ai/context.md` entries.   |

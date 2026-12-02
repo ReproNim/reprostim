@@ -83,11 +83,16 @@ Main Python package with CLI tools and analysis utilities.
 - **bids/** - BIDS dataset injection and media-file metadata/sidecar helpers (split out of `qr/`
   as an ongoing package reorganization)
   - `inject.py` - BIDS dataset injection logic (see [bids/inject-spec.md](bids/inject-spec.md))
+  - `scans.py` - `_scans.tsv` model shared by `bids-inject` and `bids-qr-inject`: `InjectMode`,
+    `ScanRecord`/`ScansModel`/`ScanMetadata`/`ScanRecordKind`, column lists, parse/save,
+    per-record helpers (duration, time window, media-row upsert) and annexed-file reading
+    (`datalad-fuse`); does not import `inject.py`
+  - `dt.py` - `dt_*` datetime/timezone helpers for the BIDS, DICOM and ReproStim time domains
   - `sidecar_inject.py` - Standalone BIDS media-file sidecar extraction/write engine; basic
     per-file logic implemented (`ffprobe`-only extraction, `--add` merge, `update`/`replace`
     modes, conflict resolution, `--dry-run`, summary) — `--videos`/`videos.tsv` cache lookup and
     `--add` declared-type casting still not implemented (see [bids/sidecar-inject-spec.md](bids/sidecar-inject-spec.md), [bids/sidecar-inject-tasks.md](bids/sidecar-inject-tasks.md))
-  - `qr_inject.py` - *(spec only, not implemented)* Core logic of `bids-qr-inject` (issue #275): consumes `qr-parse` `QrRecord`s of the media rows injected by `bids-inject`; will reuse the `_scans.tsv` model of `inject.py` (see [bids/qr-inject-spec.md](bids/qr-inject-spec.md), [bids/qr-inject-tasks.md](bids/qr-inject-tasks.md))
+  - `qr_inject.py` - *(spec only, not implemented)* Core logic of `bids-qr-inject` (issue #275): consumes `qr-parse` `QrRecord`s of the media rows injected by `bids-inject`; will reuse the `_scans.tsv` model of `scans.py` (see [bids/qr-inject-spec.md](bids/qr-inject-spec.md), [bids/qr-inject-tasks.md](bids/qr-inject-tasks.md))
   - `media.py` - *(stub)* Shared BIDS media-file enums (`BidsMediaType`, `AudioFormat`/`VideoFormat`/`ImageFormat`, `BidsMediaProperty`, `BidsMediaCodec`), data models (`BidsMediaInfo`), and path-parsing (`parse_bids_media_info`) per BEP044/media-files (see [bids/media-spec.md](bids/media-spec.md), [bids/media-tasks.md](bids/media-tasks.md))
   - `properties.py` - `AudioInfo`/`VideoInfo`/`SplitResult` → BIDS-dict mapping (`bids_properties_from_audio_video_info`, `bids_properties_from_ffprobe`, `bids_properties_from_split_result` — the latter moved here from `video/split.py::_to_bids_model`); wired into both `bids/inject.py` and `bids/sidecar_inject.py`. `VaRecord`-based/path-orchestrating entry points still TBD (see [bids/properties-spec.md](bids/properties-spec.md), [bids/properties-tasks.md](bids/properties-tasks.md))
 

@@ -24,8 +24,10 @@ from reprostim.bids.scans import (
     ScansModel,
     _calc_sidecar_json,
     _format_bids_str,
+    _get_mode_cols,
     _open_dataset_file,
     _parse_bids_float,
+    _parse_bids_int,
     _parse_bids_str,
     calc_scan_duration_sec,
     calc_scan_record_kind,
@@ -1043,3 +1045,48 @@ def test_upsert_media_row_updates_in_place_when_found():
     assert len(scans.records) == 2
     assert scans.records[1] is updated
     assert scans.records[1].reprostim_path == "new.mkv"
+
+
+# ===========================================================================
+# _parse_bids_int
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [("42", 42), ("0", 0), ("-3", -3), ("n/a", None), ("", None), (None, None)],
+)
+def test_parse_bids_int(value, expected):
+    assert _parse_bids_int(value) == expected
+
+
+def test_parse_bids_int_non_integer_raises():
+    with pytest.raises(ValueError):
+        _parse_bids_int("5.5")
+
+
+# ===========================================================================
+# _get_mode_cols
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        (InjectMode.REPROSTIM, REPROSTIM_COLS),
+        ("reprostim", REPROSTIM_COLS),
+        (InjectMode.QR, QR_COLS),
+        ("qr", QR_COLS),
+    ],
+)
+def test_get_mode_cols(mode, expected):
+    assert _get_mode_cols(mode) == expected
+
+
+def test_get_mode_cols_unknown_mode_raises():
+    with pytest.raises(ValueError):
+        _get_mode_cols("unknown")
+
+
+def test_mode_cols_do_not_overlap():
+    assert not set(REPROSTIM_COLS) & set(QR_COLS)

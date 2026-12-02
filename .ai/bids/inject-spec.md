@@ -761,7 +761,7 @@ correction is applied **after** timezone normalization, directly to `t_bids_utc`
 
 ### Datetime Conversion API
 
-The timezone conversion logic lives in `src/reprostim/qr/tz_utils.py` and is exposed as a
+The timezone conversion logic lives in `src/reprostim/bids/dt.py` and is exposed as a
 small set of pure functions. Every function accepts and returns **naive datetimes** (no
 `tzinfo`), with the timezone conveyed as an explicit `tzinfo` argument.
 
@@ -1046,7 +1046,9 @@ Columns used by `bids-inject`:
 | File                                     | Purpose                                                     |
 |------------------------------------------|-------------------------------------------------------------|
 | `src/reprostim/cli/cmd_bids_inject.py`   | Click command definition (`bids-inject`)                    |
-| `src/reprostim/bids/inject.py`           | Core logic: TSV loading, duration resolution, orchestration |
+| `src/reprostim/bids/inject.py`           | Core logic: video matching, slicing, orchestration          |
+| `src/reprostim/bids/scans.py`            | `_scans.tsv` model, parse/save, duration resolution         |
+| `src/reprostim/bids/dt.py`               | Datetime / timezone conversion helpers (`dt_*`)             |
 
 Registered in `src/reprostim/cli/entrypoint.py` alongside other commands. `inject.py` lives under
 `src/reprostim/bids/` alongside `sidecar_inject.py`/`media.py` (see
@@ -1062,7 +1064,7 @@ When a BIDS dataset is managed by DataLad/git-annex, text sidecar files
 plain git-tracked content.  `bids-inject` supports reading these files
 without a local fetch via the optional `datalad-fuse` package.
 
-### `DATALAD_FUSE_AVAILABLE` (module-level bool)
+### `DATALAD_FUSE_AVAILABLE` (module-level bool in `bids/scans.py`)
 
 Set once at import time:
 
