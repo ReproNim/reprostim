@@ -14,6 +14,7 @@ API Reference
    bids.inject
    bids.media
    bids.properties
+   bids.qr_inject
    bids.scans
    bids.sidecar_inject
    capture.disp_mon

@@ -356,7 +356,7 @@ def calc_scan_record_kind(filename: str) -> ScanRecordKind:
 
 
 @contextlib.contextmanager
-def _open_dataset_file(path: str, encoding: str = "utf-8", newline=None):
+def open_dataset_file(path: str, encoding: str = "utf-8", newline=None):
     """Open a BIDS text file for reading, routing through FsspecAdapter when available.
 
     When :mod:`datalad_fuse` is installed the file is opened via
@@ -476,7 +476,7 @@ def parse_scan_metadata(
         logger.warning(f"JSON sidecar not found: {json_path}")
         return None
 
-    with _open_dataset_file(json_path) as f:
+    with open_dataset_file(json_path) as f:
         data = json.load(f)
 
     # Per-volume AcquisitionTime array lives under time.samples, not at the
@@ -534,7 +534,7 @@ def parse_scans_model(
     records: List[ScanRecord] = []
     raw_content: Optional[str] = None
     # cache file content
-    with _open_dataset_file(path, newline="") as f:
+    with open_dataset_file(path, newline="") as f:
         raw_content = f.read()
 
     reader = csv.DictReader(io.StringIO(raw_content), delimiter="\t")

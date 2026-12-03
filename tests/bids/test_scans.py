@@ -25,7 +25,6 @@ from reprostim.bids.scans import (
     _calc_sidecar_json,
     _format_bids_str,
     _get_mode_cols,
-    _open_dataset_file,
     _parse_bids_float,
     _parse_bids_int,
     _parse_bids_str,
@@ -33,6 +32,7 @@ from reprostim.bids.scans import (
     calc_scan_record_kind,
     calc_scan_start_end_ts,
     is_scans_file,
+    open_dataset_file,
     parse_scan_metadata,
     parse_scans_model,
     save_scans_model,
@@ -214,7 +214,7 @@ def test_format_bids_str_zero():
 
 
 # ===========================================================================
-# DATALAD_FUSE_AVAILABLE / _open_dataset_file
+# DATALAD_FUSE_AVAILABLE / open_dataset_file
 # ===========================================================================
 
 
@@ -229,7 +229,7 @@ def test_open_dataset_file_plain_fallback_reads_content(tmp_path):
     f.write_text("col1\tcol2\nval1\tval2\n", encoding="utf-8")
 
     with patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", False):
-        with _open_dataset_file(str(f)) as fh:
+        with open_dataset_file(str(f)) as fh:
             content = fh.read()
 
     assert content == "col1\tcol2\nval1\tval2\n"
@@ -245,7 +245,7 @@ def test_open_dataset_file_adapter_reads_content(tmp_path):
         patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", True),
         patch("reprostim.bids.scans.FsspecAdapter", return_value=mock_adapter),
     ):
-        with _open_dataset_file(str(tmp_path / "dummy.tsv")) as fh:
+        with open_dataset_file(str(tmp_path / "dummy.tsv")) as fh:
             content = fh.read()
 
     assert content == "col1\tcol2\nval1\tval2\n"
@@ -264,7 +264,7 @@ def test_open_dataset_file_adapter_setup_failure_falls_back(tmp_path):
             side_effect=RuntimeError("not a DataLad dataset"),
         ),
     ):
-        with _open_dataset_file(str(f)) as fh:
+        with open_dataset_file(str(f)) as fh:
             content = fh.read()
 
     assert content == "fallback\n"
@@ -282,7 +282,7 @@ def test_open_dataset_file_adapter_open_failure_falls_back(tmp_path):
         patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", True),
         patch("reprostim.bids.scans.FsspecAdapter", return_value=mock_adapter),
     ):
-        with _open_dataset_file(str(f)) as fh:
+        with open_dataset_file(str(f)) as fh:
             content = fh.read()
 
     assert content == "ok\n"
@@ -295,7 +295,7 @@ def test_open_dataset_file_caller_exception_propagates(tmp_path):
 
     with pytest.raises(ValueError, match="boom"):
         with patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", False):
-            with _open_dataset_file(str(f)):
+            with open_dataset_file(str(f)):
                 raise ValueError("boom")
 
 
@@ -309,7 +309,7 @@ def test_open_dataset_file_caller_exception_propagates_adapter_path(tmp_path):
             patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", True),
             patch("reprostim.bids.scans.FsspecAdapter", return_value=mock_adapter),
         ):
-            with _open_dataset_file(str(tmp_path / "dummy.tsv")):
+            with open_dataset_file(str(tmp_path / "dummy.tsv")):
                 raise ValueError("boom")
 
 
@@ -319,7 +319,7 @@ def test_open_dataset_file_newline_forwarded(tmp_path):
     f.write_bytes(b"col1\tcol2\r\nval1\tval2\r\n")
 
     with patch("reprostim.bids.scans.DATALAD_FUSE_AVAILABLE", False):
-        with _open_dataset_file(str(f), newline="") as fh:
+        with open_dataset_file(str(f), newline="") as fh:
             content = fh.read()
 
     assert "\r\n" in content

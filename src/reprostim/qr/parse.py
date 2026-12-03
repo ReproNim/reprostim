@@ -9,6 +9,7 @@ JSONL format.
 """
 
 import ast
+import json
 import logging
 import os
 import re
@@ -18,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, List, Optional
 
 import cv2
 import numpy as np
@@ -291,6 +292,48 @@ class QrRecord(BaseModel):
             f"isotimes=[{self.isotime_start}, {self.isotime_end}], "
             f"data={self.data})"
         )
+
+
+class QrInfo(BaseModel):
+    """
+    Content of a ``*.qrinfo.jsonl`` file: the parsing summary and the QR
+    records of one video.
+    """
+
+    summary: ParseSummary = Field(..., description="Summary of the QR parsing")
+    """Summary of the QR parsing."""
+    records: List[QrRecord] = Field(
+        default_factory=list, description="QR records in file order"
+    )
+    """QR records in file order."""
+
+
+def parse_qrinfo_jsonl(f: Iterable[str]) -> QrInfo:
+    """Parse the content of a ``.qrinfo.jsonl`` file.
+
+    Reads existing ``qr-parse`` output, no video is decoded. Only builds the
+    model; whether the data is usable is up to the caller.
+
+    :param f: Open text stream, or any iterable of JSON lines.
+    :returns: The parse summary and all QR records.
+    :raises ValueError: If a line is invalid or the ``ParseSummary`` record is
+        missing.
+    """
+    summary: Optional[ParseSummary] = None
+    records: List[QrRecord] = []
+    for line in f:
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        if obj.get("type") == "ParseSummary":
+            summary = ParseSummary(**obj)
+        elif obj.get("type") == "QrRecord":
+            records.append(QrRecord(**obj))
+
+    # the summary is the last line, so its absence means a truncated file
+    if summary is None:
+        raise ValueError("No ParseSummary record in QR data")
+    return QrInfo(summary=summary, records=records)
 
 
 def calc_time(ts: datetime, pos_sec: float) -> datetime:

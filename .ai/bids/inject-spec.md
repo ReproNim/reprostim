@@ -150,7 +150,7 @@ Two convenience properties group these for the checks that matter downstream:
   acquisition row they correspond to.
 - **Important:** `_call_split_video` must set `kind` explicitly on the media `ScanRecord` it
   returns, even though nothing appears to read it immediately — `upsert_media_row` appends it
-  onto `scans.records` while `_do_inject_scans`'s `for sr in scans.records:` loop is still
+  onto `scans.records` while `_do_inject_reprostim_scans`'s `for sr in scans.records:` loop is still
   running, and Python's list iterator *does* visit items appended during iteration. Without an
   explicit `kind`, the appended record would default to `UNKNOWN`, fail the
   `kind.is_reprostim_media` check on its later revisit, and fall into the unconditional
@@ -220,7 +220,7 @@ migration step:
   order). This keeps media rows interleaved with their related acquisitions in acquisition
   order, per the issue's "sort by `acq_time`" requirement.
 - Sorting and insertion both happen in-memory on the `ScansModel`; the file itself is still
-  rewritten exactly once per `_do_inject_scans` call, same as today.
+  rewritten exactly once per `_do_inject_reprostim_scans` call, same as today.
 - Skipped in `--dry-run` mode, same as the rest of Output D.
 
 **Example extended `_scans.tsv`** (from issue #276, reformatted):
@@ -665,7 +665,7 @@ skipping lock acquisition entirely (dirty-read mode).
 - `find_video_audit_by_timerange` and `_get_tsv_records` gain a `use_lock: bool = True`
   parameter; when `False`, `_get_tsv_records` calls `_load_tsv` directly, bypassing the
   `FileLock` context manager.
-- The call chain: `do_main` → `BiContext.lock` → `_do_inject_scans` →
+- The call chain: `do_main` → `BiContext.lock` → `_do_inject_reprostim_scans` →
   `find_video_audit_by_timerange(use_lock=ctx.lock)` → `_get_tsv_records(use_lock=use_lock)`.
 
 ---
@@ -1079,7 +1079,7 @@ except ImportError:
 
 A `logger.debug` message is emitted immediately to indicate availability.
 
-### `_open_dataset_file(path, encoding, newline)` (context manager)
+### `open_dataset_file(path, encoding, newline)` (context manager)
 
 A read-only context manager used wherever `bids-inject` opens a text file
 for reading (`parse_scans_model` for the TSV, `parse_scan_metadata` for the

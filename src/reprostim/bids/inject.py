@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from reprostim.__about__ import __version__
 from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
 from reprostim.bids.properties import bids_properties_from_ffprobe
+from reprostim.bids.qr_inject import fill_qr_columns
 from reprostim.bids.scans import (
     REPROSTIM_COLS,
     InjectMode,
@@ -696,8 +697,67 @@ def _is_ignored_path(ctx: BiContext, path: str) -> bool:
     return False
 
 
-def _do_inject_scans(ctx: BiContext, path: str):
-    """Process all scan records from a single ``*_scans.tsv`` file.
+def _do_inject_qr_scans(ctx: BiContext, path: str):
+    """Fill the ``qr_*`` columns of the media rows of one ``*_scans.tsv`` file.
+
+    Acquisition rows are not processed. The QR logic is in
+    :mod:`reprostim.bids.qr_inject`. The file is rewritten only when at least
+    one media row was updated and not in dry-run mode.
+
+    :param ctx: Processing context; ``ctx.videos_tsv`` locates the QR data.
+    :type ctx: BiContext
+    :param path: Path to the ``*_scans.tsv`` file to process.
+    :type path: str
+    """
+    if _is_ignored_path(ctx, path):
+        logger.info(f"Ignoring scans file    : {path}")
+        return
+    if not is_scans_file(path):
+        logger.warning(f"Skipping non-_scans.tsv file: {path}")
+        return
+
+    logger.info(f"Processing scans file  : {path}")
+    scans: ScansModel = parse_scans_model(path, InjectMode.QR)
+    scans_dir = os.path.dirname(os.path.abspath(path))
+    videos_root = os.path.dirname(os.path.abspath(ctx.videos_tsv))
+    cache: dict = {}
+    n_updated = 0
+
+    for sr in scans.records:
+        if not sr.kind.is_reprostim_media:
+            continue
+        if _is_ignored_path(ctx, os.path.join(scans_dir, sr.filename)):
+            logger.info(f"Ignoring scan record   : {sr.filename}")
+            continue
+        if not re.search(ctx.match, sr.filename):
+            logger.debug(f"Skipping scan record (no match): {sr.filename}")
+            ctx.summary.n_skipped += 1
+            continue
+
+        ctx.summary.n_processed += 1
+        logger.info(f"Processing media row   : {sr.filename}")
+        try:
+            filled = fill_qr_columns(sr, videos_root, cache)
+        except ValueError as e:
+            logger.error(f"Invalid QR data: {e}")
+            ctx.summary.errors.append(f"{sr.filename}: {e}")
+            ctx.summary.n_errors += 1
+            continue
+
+        n_updated += 1
+        if filled:
+            ctx.summary.n_injected += 1
+        else:
+            ctx.summary.n_skipped += 1
+
+    if n_updated and not ctx.dry_run:
+        save_scans_model(scans, ctx.inject_mode)
+
+
+def _do_inject_reprostim_scans(ctx: BiContext, path: str):
+    """Inject media for all scan records of a single ``*_scans.tsv`` file.
+
+    The ``bids-inject`` implementation, see :func:`_do_inject_scans`.
 
     Verifies that *path* is a valid BIDS scans file and delegates per-record
     injection logic.  Non-matching paths are logged as warnings and skipped.
@@ -822,6 +882,23 @@ def _do_inject_scans(ctx: BiContext, path: str):
             save_scans_model(scans, ctx.inject_mode)
     else:
         logger.warning(f"Skipping non-_scans.tsv file: {path}")
+
+
+def _do_inject_scans(ctx: BiContext, path: str):
+    """Process a single ``*_scans.tsv`` file according to ``ctx.inject_mode``.
+
+    :param ctx: Processing context.
+    :type ctx: BiContext
+    :param path: Path to the ``*_scans.tsv`` file to process.
+    :type path: str
+    :raises ValueError: If ``ctx.inject_mode`` is not supported.
+    """
+    if ctx.inject_mode == InjectMode.REPROSTIM:
+        _do_inject_reprostim_scans(ctx, path)
+    elif ctx.inject_mode == InjectMode.QR:
+        _do_inject_qr_scans(ctx, path)
+    else:
+        raise ValueError(f"Unsupported inject mode: {ctx.inject_mode}")
 
 
 def _do_inject_dir(ctx: BiContext, path: str):

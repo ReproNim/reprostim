@@ -63,7 +63,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       content in memory, returns early if it equals `orig_content`, and updates
       `orig_content` after each actual write. Leaves unchanged annexed files (symlinks) alone.
 - [x] Apply `--match` regex to filter scan records
-- [x] `_open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `parse_scans_model` and `parse_scan_metadata`
+- [x] `open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `parse_scans_model` and `parse_scan_metadata`
 - [x] `DATALAD_FUSE_AVAILABLE` — module-level bool set at import time; logged via `logger.debug`
 - [ ] Filter: skip non-functional scans (those not starting with `func/`)
 - [ ] Filter: skip single-volume acquisitions (4th NIfTI dimension < 2)
@@ -200,14 +200,14 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       construction sites (`parse_scans_model` for every parsed row; `_call_split_video` for
       the media row it builds), not auto-re-derived from `filename` on every access
 - [x] `_call_split_video` sets `kind` explicitly on the media row it builds — required because
-      `upsert_media_row` may append it onto `scans.records` while `_do_inject_scans`'s
+      `upsert_media_row` may append it onto `scans.records` while `_do_inject_reprostim_scans`'s
       `for sr in scans.records:` loop is still running (Python's list iterator visits items
       appended mid-iteration); without it the appended row would default to `UNKNOWN`, miss
       the `is_reprostim_media` skip, and have its just-set `reprostim_*` wiped by the
       unconditional acquisition-row reset — covered by
       `test_scans_tsv_media_row_not_reprocessed_as_acquisition`
 - [x] Exclude media rows (`sr.kind.is_reprostim_media`) from the main per-acquisition loop in
-      `_do_inject_scans` (no duration/video-match/split-video attempted on them)
+      `_do_inject_reprostim_scans` (no duration/video-match/split-video attempted on them)
 - [x] Force every **acquisition** row's `reprostim_path`/`reprostim_offset`/
       `reprostim_buffer_before`/`reprostim_buffer_after` to `n/a` unconditionally on every
       save — regardless of `--match`, regardless of matched/skipped/errored outcome, and
@@ -226,7 +226,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Upsert by `filename`: update the existing media row in place if one is found in the
       model, else append a new `ScanRecord` (handles re-runs without duplicating rows)
 - [x] Sort `ScansModel.records` by parsed `acq_time` ascending (stable) before `save_scans_model`
-      writes the file — runs once per `_do_inject_scans` call, after all rows are processed
+      writes the file — runs once per `_do_inject_reprostim_scans` call, after all rows are processed
 - [x] Preserve all existing columns; append new ones to the right
 - [x] Skip write-back in `--dry-run` mode
 - [x] `reprostim_path` stored relative to `videos.tsv` location (consistent with `videos.tsv` path convention)
@@ -347,13 +347,13 @@ helpers in `tests/bids/helpers.py`; CLI tests in `tests/cli/test_cmd_bids_inject
 - [x] `is_scans_file` — `*_scans.tsv` existing file → `True`
 - [x] `is_scans_file` — directory or non-matching name → `False`
 - [x] `DATALAD_FUSE_AVAILABLE` — is a `bool` set at module import time
-- [x] `_open_dataset_file` — plain fallback reads content correctly
-- [x] `_open_dataset_file` — adapter path reads content via mocked `FsspecAdapter`
-- [x] `_open_dataset_file` — `FsspecAdapter()` setup failure falls back to plain `open()`
-- [x] `_open_dataset_file` — `adapter.open()` failure falls back to plain `open()`
-- [x] `_open_dataset_file` — caller exception propagates (not swallowed) on plain path
-- [x] `_open_dataset_file` — caller exception propagates (not swallowed) on adapter path
-- [x] `_open_dataset_file` — `newline=""` forwarded correctly (CR+LF not translated)
+- [x] `open_dataset_file` — plain fallback reads content correctly
+- [x] `open_dataset_file` — adapter path reads content via mocked `FsspecAdapter`
+- [x] `open_dataset_file` — `FsspecAdapter()` setup failure falls back to plain `open()`
+- [x] `open_dataset_file` — `adapter.open()` failure falls back to plain `open()`
+- [x] `open_dataset_file` — caller exception propagates (not swallowed) on plain path
+- [x] `open_dataset_file` — caller exception propagates (not swallowed) on adapter path
+- [x] `open_dataset_file` — `newline=""` forwarded correctly (CR+LF not translated)
 
 ### sidecar_metadata propagation
 
@@ -440,7 +440,7 @@ helpers in `tests/bids/helpers.py`; CLI tests in `tests/cli/test_cmd_bids_inject
       (`test_save_scans_model_without_orig_content_always_writes`)
 - [ ] Integration: media row `duration` equals `SplitResult.buffer_duration` after injection
 
-#### Integration tests (end-to-end via `_do_inject_scans` / `_call_split_video`)
+#### Integration tests (end-to-end via `_do_inject_reprostim_scans` / `_call_split_video`)
 
 - [x] Successful injection → a new media row is appended with correct `filename`, `acq_time`
       (acq_time − buffer_before), `operator` (`reprostim:{__version__}`, only if `operator`
@@ -533,7 +533,7 @@ helpers in `tests/bids/helpers.py`; CLI tests in `tests/cli/test_cmd_bids_inject
 - [x] `--metadata-only --dry-run` → no `_scans.tsv` write, same as plain `--dry-run`
       (`test_metadata_only_dry_run_does_not_modify_file`)
 - [x] `--metadata-only` + `--match` excluding a scan → unaffected; not a dedicated test since
-      `--match` filtering happens in `_do_inject_scans` before `_call_split_video` is ever
+      `--match` filtering happens in `_do_inject_reprostim_scans` before `_call_split_video` is ever
       reached, unrelated to `ctx.metadata_only`
 - [x] `bids_properties_from_ffprobe` NOT called when `--metadata-only` is set
       (`test_metadata_only_skips_ffprobe_call`)

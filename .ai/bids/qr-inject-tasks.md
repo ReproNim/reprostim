@@ -2,8 +2,8 @@
 
 Tracks implementation progress against [qr-inject-spec.md](qr-inject-spec.md).
 
-**Status: specification only — no code written yet.** Everything below is unchecked, except the
-spec/tasks documents themselves. Items marked *(proposal)* come from the spec's own design and
+**Status: partially implemented** — `qr_*` columns of `_scans.tsv` only (see spec
+"Current implementation"). Items marked *(proposal)* come from the spec's own design and
 need confirmation first (see spec "Open Questions / TODOs").
 
 ---
@@ -24,6 +24,14 @@ need confirmation first (see spec "Open Questions / TODOs").
 - [ ] Add `bids-qr-inject` entries to `.ai/context.md` once code exists
 - [ ] Update `inject-spec.md` / `inject-tasks.md` "Future (`bids-qr-inject`)" notes to link here
 - [ ] `docs/source/cli/bids-qr-inject.rst` (+ `cli/index.rst`) and changelog entry
+
+## Done: `qr_*` columns (phase 1)
+
+- [x] `bids/qr_inject.py`: locate and load cached `qrinfo.jsonl`, filter by media row window,
+      calculate and fill `qr_count`, `qr_first_trigger_offset`, `qr_first_trigger_abstime`
+- [x] `InjectMode.QR` in `bids/inject.py` processes media rows only
+- [x] `n/a` + warning for unavailable data; row error for invalid data
+- [x] `tests/bids/test_qr_inject.py`
 
 ## CLI Options (`cli/cmd_bids_qr_inject.py`)
 
