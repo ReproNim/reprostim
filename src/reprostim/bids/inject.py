@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from reprostim.__about__ import __version__
 from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
 from reprostim.bids.properties import bids_properties_from_ffprobe
-from reprostim.bids.qr_inject import fill_qr_columns
+from reprostim.bids.qr_inject import update_qr_cols
 from reprostim.bids.scans import (
     REPROSTIM_COLS,
     InjectMode,
@@ -737,7 +737,7 @@ def _do_inject_qr_scans(ctx: BiContext, path: str):
         ctx.summary.n_processed += 1
         logger.info(f"Processing media row   : {sr.filename}")
         try:
-            filled = fill_qr_columns(sr, videos_root, cache)
+            filled = update_qr_cols(sr, videos_root, cache)
         except ValueError as e:
             logger.error(f"Invalid QR data: {e}")
             ctx.summary.errors.append(f"{sr.filename}: {e}")

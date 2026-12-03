@@ -12,9 +12,9 @@ from reprostim.bids.inject import do_main
 from reprostim.bids.qr_inject import (
     _load_qrinfo_jsonl,
     calc_qr_columns,
-    fill_qr_columns,
     filter_qr_records,
     find_qrinfo_path,
+    update_qr_cols,
 )
 from reprostim.bids.scans import InjectMode, ScanRecord
 from reprostim.qr.parse import QrRecord
@@ -74,11 +74,11 @@ def test_load_qrinfo(tmp_path):
     assert [r.time_start for r in info.records] == [1.0, 2.0]
 
 
-def test_fill_qr_columns_failed_parsing_raises(tmp_path):
+def test_update_qr_cols_failed_parsing_raises(tmp_path):
     _write_qrinfo(tmp_path, [_qr(103.0)], exit_code=1)
     row = _media_row(qr_count=5)
     with pytest.raises(ValueError, match="exit_code=1"):
-        fill_qr_columns(row, str(tmp_path))
+        update_qr_cols(row, str(tmp_path))
     assert row.qr_count == 5
 
 
@@ -109,10 +109,10 @@ def test_calc_qr_columns_no_records():
     }
 
 
-def test_fill_qr_columns(tmp_path):
+def test_update_qr_cols(tmp_path):
     _write_qrinfo(tmp_path, [_qr(103.0), _qr(200.0)])
     row = _media_row()
-    assert fill_qr_columns(row, str(tmp_path)) is True
+    assert update_qr_cols(row, str(tmp_path)) is True
     assert (row.qr_count, row.qr_first_trigger_offset) == (1, 3.0)
 
 
@@ -121,18 +121,18 @@ def test_fill_qr_columns(tmp_path):
     [{}, {"reprostim_path": None}, {"reprostim_offset": None}, {"duration": None}],
     ids=["no-jsonl", "no-path", "no-offset", "no-duration"],
 )
-def test_fill_qr_columns_unavailable_sets_na(tmp_path, caplog, kwargs):
+def test_update_qr_cols_unavailable_sets_na(tmp_path, caplog, kwargs):
     row = _media_row(qr_count=5, **kwargs)
-    assert fill_qr_columns(row, str(tmp_path)) is False
+    assert update_qr_cols(row, str(tmp_path)) is False
     assert row.qr_count is None
     assert "QR columns set to n/a" in caplog.text
 
 
-def test_fill_qr_columns_name_mismatch_raises(tmp_path):
+def test_update_qr_cols_name_mismatch_raises(tmp_path):
     _write_qrinfo(tmp_path, [], name="other.mkv")
     row = _media_row(qr_count=5)
     with pytest.raises(ValueError):
-        fill_qr_columns(row, str(tmp_path))
+        update_qr_cols(row, str(tmp_path))
     assert row.qr_count == 5
 
 

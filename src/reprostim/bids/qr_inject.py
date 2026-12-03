@@ -116,7 +116,7 @@ def _reset_qr_columns(record: ScanRecord, reason: str) -> bool:
     return False
 
 
-def fill_qr_columns(
+def update_qr_cols(
     record: ScanRecord,
     videos_root: str,
     cache: Optional[Dict[str, QrInfo]] = None,
