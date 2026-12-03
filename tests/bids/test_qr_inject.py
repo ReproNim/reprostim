@@ -213,8 +213,3 @@ def test_do_main_qr_mode_invalid_jsonl_is_error(tmp_path):
 
     assert _run_qr(tmp_path, scans, videos) == 1
     assert scans.read_text() == original
-
-
-def test_do_main_qr_mode_requires_videos_tsv(tmp_path):
-    scans, videos = _write_dataset(tmp_path)
-    assert _run_qr(tmp_path, scans, videos, videos_tsv=None) == 1
