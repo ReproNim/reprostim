@@ -28,6 +28,7 @@ from reprostim.qr.parse import (
     ParseContext,
     ParseSummary,
     QrDecoder,
+    QrRecord,
     VideoDecoder,
     _decode_qr_opencv,
     _decode_qr_pyzbar,
@@ -38,6 +39,7 @@ from reprostim.qr.parse import (
     do_main,
     do_parse,
     get_video_time_info,
+    parse_qrinfo_jsonl,
     resolve_video_time_info,
 )
 from reprostim.video.media_info import AudioInfo
@@ -965,3 +967,23 @@ def test_cli_nonzero_do_main_result_propagated_to_exit_code(cli_runner, tmp_path
     with patch("reprostim.qr.parse.do_main", return_value=7):
         result = cli_runner.invoke(qr_parse_cmd, [str(video)])
     assert result.exit_code == 7
+
+
+# ===========================================================================
+# parse_qrinfo_jsonl
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [[], ["not json"], [QrRecord(time_start=1.0).model_dump_json()]],
+    ids=["empty", "bad-json", "no-summary"],
+)
+def test_parse_qrinfo_jsonl_invalid_raises(lines):
+    with pytest.raises(ValueError):
+        parse_qrinfo_jsonl(lines)
+
+
+def test_parse_qrinfo_jsonl_keeps_failed_summary():
+    info = parse_qrinfo_jsonl(['{"type": "ParseSummary", "exit_code": 1}', ""])
+    assert (info.summary.exit_code, info.records) == (1, [])

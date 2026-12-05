@@ -10,10 +10,13 @@ API Reference
    :toctree: generated
 
    audio.audiocodes
+   bids.dt
    bids.inject
-   bids.inject_sidecar
    bids.media
    bids.properties
+   bids.qr_inject
+   bids.scans
+   bids.sidecar_inject
    capture.disp_mon
    capture.metadata
    cli.config_model
