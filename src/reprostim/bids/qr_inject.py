@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 """
-QR logic of ``bids-qr-inject``: locate the ``*.qrinfo.jsonl`` file of a
+QR logic of ``bids-qr-inject``: read the ``*.qrinfo.jsonl`` file of a
 media row's source video and fill the ``qr_*`` columns of ``_scans.tsv``.
 
 See .ai/bids/qr-inject-spec.md for the full specification.
@@ -11,47 +11,20 @@ See .ai/bids/qr-inject-spec.md for the full specification.
 
 import logging
 import os
-import re
 from datetime import datetime
 from typing import Dict, List, Optional
 
 from reprostim.bids.scans import QR_COLS, ScanRecord, open_dataset_file
 from reprostim.qr.parse import QrInfo, QrRecord, parse_qrinfo_jsonl
+from reprostim.video.audit import build_qrinfo_path
 
 # initialize the logger
 logger = logging.getLogger(__name__)
 logger.debug(f"name={__name__}")
 
-# QR data location, relative to the directory of videos.tsv
-QR_DATA_DIR = "derivatives/qr"
 
 # Value of data["event"] marking a scanner trigger QR code
 _TRIGGER_EVENT = "trigger"
-
-# "YYYY.MM.DD-..." prefix of a ReproStim video file name
-_VIDEO_DATE_RE = re.compile(r"^(\d{4})\.(\d{2})\.\d{2}-")
-
-
-def find_qrinfo_path(
-    videos_root: str, video_path: str, qr_data_dir: str = QR_DATA_DIR
-) -> Optional[str]:
-    """Locate the ``.qrinfo.jsonl`` file of a source video.
-
-    The expected location is
-    ``<videos_root>/<qr_data_dir>/<YYYY>/<MM>/<video name>.qrinfo.jsonl``,
-    the layout written by ``video-audit``.
-
-    :param videos_root: Directory containing ``videos.tsv``.
-    :param video_path: Source video path (``reprostim_path`` column).
-    :param qr_data_dir: QR data directory relative to *videos_root*.
-    :returns: Path to the file, or ``None`` if it does not exist. A git-annex
-        symlink without local content is still returned.
-    """
-    name = os.path.basename(video_path)
-    m = _VIDEO_DATE_RE.match(name)
-    date_dirs = m.groups() if m else ()
-    path = os.path.join(videos_root, qr_data_dir, *date_dirs, f"{name}.qrinfo.jsonl")
-    return path if os.path.lexists(path) else None
 
 
 def _load_qrinfo_jsonl(path: str) -> QrInfo:
@@ -118,7 +91,7 @@ def _reset_qr_columns(record: ScanRecord, reason: str) -> bool:
 
 def update_qr_cols(
     record: ScanRecord,
-    videos_root: str,
+    videos_tsv: str,
     cache: Optional[Dict[str, QrInfo]] = None,
 ) -> bool:
     """Fill the ``qr_*`` fields of a media row from its source video QR data.
@@ -127,7 +100,8 @@ def update_qr_cols(
     (written as ``n/a``) and a warning is logged.
 
     :param record: Media row to update in place.
-    :param videos_root: Directory containing ``videos.tsv``.
+    :param videos_tsv: Path to ``videos.tsv``; QR data is located relative to
+        its directory.
     :param cache: Optional cache of loaded files, shared between rows of the
         same source video.
     :returns: ``True`` if filled from QR data, ``False`` if set to ``n/a``.
@@ -140,8 +114,9 @@ def update_qr_cols(
             record, "reprostim_path, reprostim_offset or duration is missing"
         )
 
-    path = find_qrinfo_path(videos_root, record.reprostim_path)
-    if path is None:
+    path = build_qrinfo_path(videos_tsv, record.reprostim_path)
+    # lexists: let a git-annex symlink without local content through
+    if not os.path.lexists(path):
         return _reset_qr_columns(record, f"no qrinfo.jsonl for {record.reprostim_path}")
 
     cache = {} if cache is None else cache

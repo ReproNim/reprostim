@@ -36,6 +36,7 @@ from reprostim.video.audit import (
     _parse_rec_datetime,
     _save_tsv,
     _tsv_cache,
+    build_qrinfo_path,
     check_coherent,
     do_audit,
     do_audit_dir,
@@ -1640,3 +1641,27 @@ def test_cli_rerun_for_na_nonexistent_path(tmp_path):
             catch_exceptions=False,
         )
     assert result.exit_code == 0
+
+
+_QR_VIDEO = "2025.08.11-08.12.19.844--2025.08.11-09.44.03.638.mkv"
+
+
+@pytest.mark.parametrize(
+    "video_path,expected",
+    [
+        (
+            f"Videos/2025/08/{_QR_VIDEO}",
+            f"root/derivatives/qr/2025/08/{_QR_VIDEO}.qrinfo.jsonl",
+        ),
+        # no date in the file name: no year/month folders
+        ("Videos/other.mkv", "root/derivatives/qr/other.mkv.qrinfo.jsonl"),
+    ],
+)
+def test_build_qrinfo_path(video_path, expected):
+    assert build_qrinfo_path("root/videos.tsv", video_path) == expected
+
+
+def test_build_qrinfo_path_custom_qr_data_dir():
+    assert build_qrinfo_path("root/videos.tsv", "a.mkv", "other/qr") == (
+        "root/other/qr/a.mkv.qrinfo.jsonl"
+    )

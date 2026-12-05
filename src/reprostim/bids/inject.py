@@ -719,7 +719,6 @@ def _do_inject_qr_scans(ctx: BiContext, path: str):
     logger.info(f"Processing scans file  : {path}")
     scans: ScansModel = parse_scans_model(path, InjectMode.QR)
     scans_dir = os.path.dirname(os.path.abspath(path))
-    videos_root = os.path.dirname(os.path.abspath(ctx.videos_tsv))
     cache: dict = {}
     n_updated = 0
 
@@ -737,7 +736,7 @@ def _do_inject_qr_scans(ctx: BiContext, path: str):
         ctx.summary.n_processed += 1
         logger.info(f"Processing media row   : {sr.filename}")
         try:
-            filled = update_qr_cols(sr, videos_root, cache)
+            filled = update_qr_cols(sr, ctx.videos_tsv, cache)
         except ValueError as e:
             logger.error(f"Invalid QR data: {e}")
             ctx.summary.errors.append(f"{sr.filename}: {e}")

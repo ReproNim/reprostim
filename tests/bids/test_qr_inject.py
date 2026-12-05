@@ -13,7 +13,6 @@ from reprostim.bids.qr_inject import (
     _load_qrinfo_jsonl,
     calc_qr_columns,
     filter_qr_records,
-    find_qrinfo_path,
     update_qr_cols,
 )
 from reprostim.bids.scans import InjectMode, ScanRecord
@@ -61,12 +60,6 @@ def _media_row(**kwargs):
     return ScanRecord(**values)
 
 
-def test_find_qrinfo_path(tmp_path):
-    path = _write_qrinfo(tmp_path, [])
-    assert find_qrinfo_path(str(tmp_path), _VIDEO_PATH) == str(path)
-    assert find_qrinfo_path(str(tmp_path), "Videos/other.mkv") is None
-
-
 def test_load_qrinfo(tmp_path):
     path = _write_qrinfo(tmp_path, [_qr(1.0), _qr(2.0)])
     info = _load_qrinfo_jsonl(str(path))
@@ -78,7 +71,7 @@ def test_update_qr_cols_failed_parsing_raises(tmp_path):
     _write_qrinfo(tmp_path, [_qr(103.0)], exit_code=1)
     row = _media_row(qr_count=5)
     with pytest.raises(ValueError, match="exit_code=1"):
-        update_qr_cols(row, str(tmp_path))
+        update_qr_cols(row, str(tmp_path / "videos.tsv"))
     assert row.qr_count == 5
 
 
@@ -112,7 +105,7 @@ def test_calc_qr_columns_no_records():
 def test_update_qr_cols(tmp_path):
     _write_qrinfo(tmp_path, [_qr(103.0), _qr(200.0)])
     row = _media_row()
-    assert update_qr_cols(row, str(tmp_path)) is True
+    assert update_qr_cols(row, str(tmp_path / "videos.tsv")) is True
     assert (row.qr_count, row.qr_first_trigger_offset) == (1, 3.0)
 
 
@@ -123,7 +116,7 @@ def test_update_qr_cols(tmp_path):
 )
 def test_update_qr_cols_unavailable_sets_na(tmp_path, caplog, kwargs):
     row = _media_row(qr_count=5, **kwargs)
-    assert update_qr_cols(row, str(tmp_path)) is False
+    assert update_qr_cols(row, str(tmp_path / "videos.tsv")) is False
     assert row.qr_count is None
     assert "QR columns set to n/a" in caplog.text
 
@@ -132,7 +125,7 @@ def test_update_qr_cols_name_mismatch_raises(tmp_path):
     _write_qrinfo(tmp_path, [], name="other.mkv")
     row = _media_row(qr_count=5)
     with pytest.raises(ValueError):
-        update_qr_cols(row, str(tmp_path))
+        update_qr_cols(row, str(tmp_path / "videos.tsv"))
     assert row.qr_count == 5
 
 
