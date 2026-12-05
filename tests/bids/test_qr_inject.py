@@ -10,6 +10,7 @@ import pytest
 
 from reprostim.bids.inject import do_main
 from reprostim.bids.qr_inject import (
+    QrEventRecord,
     _load_qrinfo_jsonl,
     calc_qr_columns,
     filter_qr_records,
@@ -218,3 +219,19 @@ def test_update_qr_cols_ignores_duration_column(tmp_path):
     row = _media_row(duration=10.0, video_duration=None)
     assert update_qr_cols(row, str(tmp_path / "videos.tsv")) is False
     assert row.qr_count is None
+
+
+def test_qr_event_record_columns_and_defaults():
+    event = QrEventRecord(onset=1.5, duration=0.5)
+    assert list(QrEventRecord.model_fields) == [
+        "onset",
+        "duration",
+        "trial_type",
+        "isotime_start",
+        "isotime_end",
+        "frame_start",
+        "frame_end",
+        "data",
+    ]
+    assert event.trial_type == "qr"
+    assert event.data is None

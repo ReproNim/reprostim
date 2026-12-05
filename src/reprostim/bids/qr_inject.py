@@ -14,6 +14,8 @@ import os
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from pydantic import BaseModel, Field
+
 from reprostim.bids.scans import QR_COLS, ScanRecord, open_dataset_file
 from reprostim.qr.parse import QrInfo, QrRecord, parse_qrinfo_jsonl
 from reprostim.video.audit import build_qrinfo_path
@@ -25,6 +27,37 @@ logger.debug(f"name={__name__}")
 
 # Value of data["event"] marking a scanner trigger QR code
 _TRIGGER_EVENT = "trigger"
+
+
+class QrEventRecord(BaseModel):
+    """One row of the QR codes ``_events.tsv`` file of a media file.
+
+    The field order is the column order of the file.
+    """
+
+    onset: float = Field(
+        ..., description="Seconds from the start of the media file to the QR code."
+    )
+    duration: float = Field(..., description="Seconds the QR code stayed visible.")
+    trial_type: str = Field(default="qr", description="Event type, always 'qr'.")
+    isotime_start: Optional[datetime] = Field(
+        default=None,
+        description="Isotime (host local time, no timezone) the QR code appeared.",
+    )
+    isotime_end: Optional[datetime] = Field(
+        default=None,
+        description="Isotime (host local time, no timezone) the QR code "
+        "disappeared.",
+    )
+    frame_start: Optional[int] = Field(
+        default=None, description="First frame of the media file with the QR code."
+    )
+    frame_end: Optional[int] = Field(
+        default=None, description="Last frame of the media file with the QR code."
+    )
+    data: Optional[dict] = Field(
+        default=None, description="Full decoded QR code payload."
+    )
 
 
 def _load_qrinfo_jsonl(path: str) -> QrInfo:
