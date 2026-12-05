@@ -1051,6 +1051,7 @@ def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
 
     def _fake_probe(path, props=None, count_frames=False):
         probes.append((Path(path).name, count_frames))
+        props = {} if props is None else props
         if count_frames:
             props["VideoFrameCount"] = 720
         return props
@@ -1550,3 +1551,35 @@ def test_ignore_path_all_rows_ignored_nothing_processed(tmp_path):
     assert ret == 0
     assert output[-1] == "0 processed, 0 injected, 0 skipped, 0 errors"
     assert not [f for f in _tsv_rows(scans_tsv) if "recording-reprostim" in f]
+
+
+def test_scans_tsv_media_row_written_when_frame_count_fails(tmp_path):
+    """A failing ffprobe on the clip leaves video_framecount n/a."""
+    scans_tsv = _copy_bids_fixture(tmp_path)
+    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
+
+    def _failing_probe(path, props=None, count_frames=False):
+        if count_frames:
+            raise RuntimeError("boom")
+        return props
+
+    with (
+        patch(
+            "reprostim.video.split.do_main",
+            return_value=(0, [_fake_split_result()]),
+        ),
+        patch(
+            "reprostim.bids.inject.bids_properties_from_ffprobe",
+            side_effect=_failing_probe,
+        ),
+    ):
+        ret, _ = _run(
+            [str(scans_tsv)],
+            videos_tsv,
+            match=_MATCH_TASK_REST,
+            dry_run=False,
+            overwrite="always",
+        )
+
+    assert ret == 0
+    assert _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]["video_framecount"] == "n/a"

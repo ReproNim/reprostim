@@ -649,11 +649,9 @@ def _call_split_video(
         media_extra["operator"] = f"reprostim:{__version__}"
 
     # exact frame count of the clip itself; no key when it cannot be determined
-    bid_props: dict
+    bid_props: dict = {}
     try:
-        bid_props = bids_properties_from_ffprobe(
-            output_path, props=None, count_frames=True
-        )
+        bid_props = bids_properties_from_ffprobe(output_path, count_frames=True)
     except Exception as e:
         logger.error(f"Failed to count frames of {output_path}: {e}")
 
