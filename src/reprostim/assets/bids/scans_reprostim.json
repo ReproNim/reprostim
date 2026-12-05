@@ -22,6 +22,11 @@
     "LongName": "ReproStim source video ISO time",
     "Description": "ISO 8601 time of the original video file the injected recording was cut from"
   },
+  "video_duration": {
+    "LongName": "Injected video duration",
+    "Description": "Duration of the injected media (audio, video, audiovideo) recording, including buffers",
+    "Units": "s"
+  },
   "video_framecount": {
     "LongName": "Injected video frame count",
     "Description": "Number of frames in the injected video recording"

@@ -217,6 +217,9 @@ class ScanRecord(BaseModel):
         description="ISO 8601 time of the original video file the recording "
         "was cut from.",
     )
+    video_duration: Optional[float] = Field(
+        default=None, description="Duration of the media file in seconds."
+    )
     video_framecount: Optional[int] = Field(
         default=None, description="Number of video frames."
     )
@@ -252,6 +255,7 @@ REPROSTIM_COLS = [
     "reprostim_buffer_before",
     "reprostim_buffer_after",
     "reprostim_isotime_start",
+    "video_duration",
     "video_framecount",
 ]
 
@@ -564,6 +568,7 @@ def parse_scans_model(
                 reprostim_isotime_start=_parse_bids_str(
                     row.get("reprostim_isotime_start")
                 ),
+                video_duration=_parse_bids_float(row.get("video_duration")),
                 video_framecount=_parse_bids_int(row.get("video_framecount")),
             )
         )

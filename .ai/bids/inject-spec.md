@@ -201,10 +201,13 @@ migration step:
 |-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `filename`  | Relative path of the injected media file (Output A), using the same session-relative convention as other `filename` values in the file (e.g. `func/..._recording-reprostim_audiovideo.mkv`). Only well-defined for `--layout nearby` — see Open Questions. |
 | `acq_time`  | The acquisition's own `acq_time` string (as read from the file, *before* `--time-offset`/timezone normalization) minus `reprostim_buffer_before` seconds — i.e. the actual wall-clock start of the sliced clip. Always formatted with microsecond precision (`isoformat(timespec="microseconds")`), regardless of the source string's own precision, so every reprostim media row's `acq_time` has a consistent format. |
-| `duration`  | `SplitResult.buffer_duration` — total wall-clock duration of the injected clip in seconds, **including** `reprostim_buffer_before`/`reprostim_buffer_after` (issue #281). |
+| `duration`  | `n/a` — the clip length is in `video_duration` (supersedes issue #281 for media rows). |
+| `video_duration` | `SplitResult.buffer_duration` — duration of the injected clip in seconds, **including** both buffers. |
+| `video_framecount` | Frames of the injected clip, counted exactly with `bids_properties_from_ffprobe(..., count_frames=True)` (`ffprobe -count_frames`), also in `--metadata-only`; `n/a` when it cannot be determined. |
+| `reprostim_isotime_start` | `start_date` + `start_time` of the source video in `videos.tsv`. |
 | `operator`  | `reprostim:{__version__}` (the installed `reprostim` package version that performed the slicing), written **only if an `operator` column already exists** in the file. `bids-inject` never introduces a new column that wasn't already present. |
 | other extra columns (e.g. `randstr`) | `n/a` — not applicable to a media row.                                                                                                                  |
-| `reprostim_*` (4 cols) | Real values from `SplitResult`, as in the table above.                                                                                                        |
+| `reprostim_*` (other 4 cols) | Real values from `SplitResult`, as in the table above.                                                                                                        |
 
 #### Insert-or-update (idempotency) and sort order
 
@@ -231,8 +234,8 @@ func/sub-qa_ses-20250811_acq-faX10_bold.nii.gz                         2025-08-1
 ```
 
 > Since issue #281, the saved file also always has a `duration` column right after
-> `acq_time` (see "_scans.tsv Integration" below). It holds the clip length on media rows,
-> and on acquisition rows it keeps any existing value (`n/a` when there was none).
+> `acq_time` (see "_scans.tsv Integration" below). It is `n/a` on media rows
+> (see `video_duration`), and on acquisition rows it keeps any existing value (`n/a` when there was none).
 
 > **Future (QR-based improvement):** When QR codes are embedded in the source video and
 > have already been parsed (stored in `videos.tsv` or alongside the video as JSONL), the

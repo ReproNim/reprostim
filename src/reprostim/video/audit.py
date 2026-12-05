@@ -1324,6 +1324,21 @@ def _parse_rec_datetime(date_str: str, time_str: str) -> Optional[datetime]:
         return None
 
 
+def get_va_isotime_start(va: VaRecord) -> Optional[str]:
+    """Return the start time of a recording as an isotime string.
+
+    Isotime carries no timezone: it is the local time of the host which
+    recorded the video. No conversion is applied.
+
+    :param va: Video-audit record.
+    :type va: VaRecord
+    :returns: ISO 8601 string without UTC offset, or ``None`` if unknown.
+    :rtype: Optional[str]
+    """
+    start = _parse_rec_datetime(va.start_date, va.start_time)
+    return start.isoformat() if start else None
+
+
 def find_video_audit_by_timerange(
     path_tsv: str,
     start: datetime,

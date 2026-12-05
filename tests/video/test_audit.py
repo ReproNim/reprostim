@@ -49,6 +49,7 @@ from reprostim.video.audit import (
     format_duration,
     format_time,
     get_file_video_audit,
+    get_va_isotime_start,
     run_ext_all,
     run_ext_nosignal,
     run_ext_qr,
@@ -1665,3 +1666,17 @@ def test_build_qrinfo_path_custom_qr_data_dir():
     assert build_qrinfo_path("root/videos.tsv", "a.mkv", "other/qr") == (
         "root/other/qr/a.mkv.qrinfo.jsonl"
     )
+
+
+@pytest.mark.parametrize(
+    "start_date,start_time,expected",
+    [
+        ("2025-08-11", "08:12:19.844", "2025-08-11T08:12:19.844000"),
+        ("n/a", "08:12:19.844", None),
+        ("2025-08-11", "n/a", None),
+        ("2025-08-11", "bad", None),
+    ],
+)
+def test_get_va_isotime_start(start_date, start_time, expected):
+    va = VaRecord(start_date=start_date, start_time=start_time)
+    assert get_va_isotime_start(va) == expected

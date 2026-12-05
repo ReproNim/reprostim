@@ -108,10 +108,10 @@ def update_qr_cols(
     :raises ValueError: If the QR data file is invalid; *record* is unchanged.
     """
     offset = record.reprostim_offset
-    duration = record.duration
+    duration = record.video_duration
     if not record.reprostim_path or offset is None or duration is None:
         return _reset_qr_columns(
-            record, "reprostim_path, reprostim_offset or duration is missing"
+            record, "reprostim_path, reprostim_offset or video_duration is missing"
         )
 
     path = build_qrinfo_path(videos_tsv, record.reprostim_path)

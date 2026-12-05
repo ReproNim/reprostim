@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from reprostim.__about__ import __version__
 from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
+from reprostim.bids.media import BidsMediaProperty
 from reprostim.bids.properties import bids_properties_from_ffprobe
 from reprostim.bids.qr_inject import update_qr_cols
 from reprostim.bids.scans import (
@@ -40,7 +41,7 @@ from reprostim.bids.scans import (
     save_scans_model,
     upsert_media_row,
 )
-from reprostim.video.audit import find_video_audit_by_timerange
+from reprostim.video.audit import find_video_audit_by_timerange, get_va_isotime_start
 
 # initialize the logger
 logger = logging.getLogger(__name__)
@@ -647,10 +648,20 @@ def _call_split_video(
     if "operator" in media_extra:
         media_extra["operator"] = f"reprostim:{__version__}"
 
+    # exact frame count of the clip itself; no key when it cannot be determined
+    bid_props: dict
+    try:
+        bid_props = bids_properties_from_ffprobe(
+            output_path, props=None, count_frames=True
+        )
+    except Exception as e:
+        logger.error(f"Failed to count frames of {output_path}: {e}")
+
     return ScanRecord(
         filename=media_filename,
         acq_time=media_acq_time,
-        duration=media_duration,
+        # the media length is reported in video_duration instead
+        duration=None,
         # Computed explicitly here (not left to the field default) because
         # upsert_media_row may append this record onto scans.records while
         # _do_inject_scans is still iterating it — Python's list iterator
@@ -663,6 +674,10 @@ def _call_split_video(
         reprostim_offset=split_result.orig_buffer_offset,
         reprostim_buffer_before=split_result.buffer_before,
         reprostim_buffer_after=split_result.buffer_after,
+        reprostim_isotime_start=get_va_isotime_start(va),
+        # entire duration with pre- and post- buffer
+        video_duration=media_duration,
+        video_framecount=bid_props.get(BidsMediaProperty.VIDEO_FRAME_COUNT.value),
     )
 
 

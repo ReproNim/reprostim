@@ -52,7 +52,7 @@ def _media_row(**kwargs):
     values = dict(
         filename=_MEDIA,
         acq_time="2025-08-11T08:14:47.737500",
-        duration=10.0,
+        video_duration=10.0,
         reprostim_path=_VIDEO_PATH,
         reprostim_offset=100.0,
     )
@@ -111,8 +111,13 @@ def test_update_qr_cols(tmp_path):
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{}, {"reprostim_path": None}, {"reprostim_offset": None}, {"duration": None}],
-    ids=["no-jsonl", "no-path", "no-offset", "no-duration"],
+    [
+        {},
+        {"reprostim_path": None},
+        {"reprostim_offset": None},
+        {"video_duration": None},
+    ],
+    ids=["no-jsonl", "no-path", "no-offset", "no-video-duration"],
 )
 def test_update_qr_cols_unavailable_sets_na(tmp_path, caplog, kwargs):
     row = _media_row(qr_count=5, **kwargs)
@@ -132,7 +137,7 @@ def test_update_qr_cols_name_mismatch_raises(tmp_path):
 def _write_dataset(tmp_path):
     scans = tmp_path / "sub-qa_scans.tsv"
     scans.write_text(
-        "filename\tacq_time\tduration\treprostim_path\treprostim_offset\n"
+        "filename\tacq_time\tvideo_duration\treprostim_path\treprostim_offset\n"
         f"{_MEDIA}\t2025-08-11T08:14:47\t10.0\t{_VIDEO_PATH}\t100.0\n"
         "func/sub-qa_acq-a_bold.nii.gz\t2025-08-11T08:14:50\tn/a\tn/a\tn/a\n"
     )
@@ -206,3 +211,10 @@ def test_do_main_qr_mode_invalid_jsonl_is_error(tmp_path):
 
     assert _run_qr(tmp_path, scans, videos) == 1
     assert scans.read_text() == original
+
+
+def test_update_qr_cols_ignores_duration_column(tmp_path):
+    _write_qrinfo(tmp_path, [_qr(103.0)])
+    row = _media_row(duration=10.0, video_duration=None)
+    assert update_qr_cols(row, str(tmp_path / "videos.tsv")) is False
+    assert row.qr_count is None

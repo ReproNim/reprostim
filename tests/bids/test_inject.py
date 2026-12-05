@@ -768,8 +768,8 @@ def test_metadata_only_dry_run_does_not_modify_file(tmp_path):
 
 
 def test_metadata_only_skips_ffprobe_call(tmp_path):
-    """--metadata-only never calls bids_properties_from_ffprobe (no sidecar
-    to enrich)."""
+    """--metadata-only never probes the source video (no sidecar to enrich);
+    only the existing media file is probed, to count its frames."""
     scans_tsv = _copy_bids_fixture(tmp_path)
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
     _pre_create_output(scans_tsv)
@@ -789,7 +789,9 @@ def test_metadata_only_skips_ffprobe_call(tmp_path):
         )
 
     assert ret == 0
-    mock_ffprobe.assert_not_called()
+    mock_ffprobe.assert_called_once()
+    assert mock_ffprobe.call_args.args[0].endswith("_audiovideo.mkv")
+    assert mock_ffprobe.call_args.kwargs["count_frames"] is True
 
 
 def test_metadata_only_skips_makedirs(tmp_path):
@@ -1043,14 +1045,28 @@ def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
     sr = _fake_split_result(
         buffer_before=5.0, buffer_after=3.0, orig_buffer_offset=69.7
     )
+    sr.buffer_duration = 12.0
     call_count = 0
+    probes = []
+
+    def _fake_probe(path, props=None, count_frames=False):
+        probes.append((Path(path).name, count_frames))
+        if count_frames:
+            props["VideoFrameCount"] = 720
+        return props
 
     def _fake_split(**kwargs):
         nonlocal call_count
         call_count += 1
         return 0, [sr]
 
-    with patch("reprostim.video.split.do_main", side_effect=_fake_split):
+    with (
+        patch("reprostim.video.split.do_main", side_effect=_fake_split),
+        patch(
+            "reprostim.bids.inject.bids_properties_from_ffprobe",
+            side_effect=_fake_probe,
+        ),
+    ):
         _run(
             [str(scans_tsv)],
             videos_tsv,
@@ -1063,9 +1079,18 @@ def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
     assert call_count == 1, "split-video should run once, not once per revisit"
 
     media = _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]
-    # the isotime/video_* columns (REPROSTIM_COLS[4:]) are not filled yet (n/a)
+    # the isotime/video_* columns (REPROSTIM_COLS[4:]) are checked separately
     for col in REPROSTIM_COLS[:4]:
         assert media[col] != "n/a", f"{col} was wiped — media row got reprocessed"
+    # clip length is reported in video_duration, not in duration
+    assert media["duration"] == "n/a"
+    assert media["video_duration"] == "12.0"
+    assert media["reprostim_isotime_start"] == "2025-08-14T15:05:00"
+    # exact count is requested for the injected clip only
+    assert media["video_framecount"] == "720"
+    assert [name for name, exact in probes if exact] == [
+        Path(_TASK_REST_OUTPUT_MKV).name
+    ]
 
 
 def test_scans_tsv_successful_injection_writes_reprostim_cols(tmp_path):

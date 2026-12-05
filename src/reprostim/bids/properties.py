@@ -103,7 +103,7 @@ def bids_properties_from_audio_video_info(
 
 
 def bids_properties_from_ffprobe(
-    path: str, props: Optional[Dict[str, Any]] = None
+    path: str, props: Optional[Dict[str, Any]] = None, count_frames: bool = False
 ) -> Dict[str, Any]:
     """Run ``ffprobe`` on *path* and map the result to BIDS media-file
     properties.
@@ -116,11 +116,14 @@ def bids_properties_from_ffprobe(
     :param props: Optional dict to populate/merge into instead of creating a
         fresh one; see :func:`bids_properties_from_audio_video_info`.
     :type props: Optional[Dict[str, Any]]
+    :param count_frames: Decode the whole file to get an exact
+        ``VideoFrameCount``, see ``get_audio_video_info_ffprobe``.
+    :type count_frames: bool
     :return: *props* (or a new dict if *props* was ``None``); see
         :func:`bids_properties_from_audio_video_info`.
     :rtype: Dict[str, Any]
     """
-    audio, video = get_audio_video_info_ffprobe(path)
+    audio, video = get_audio_video_info_ffprobe(path, count_frames=count_frames)
     # logger.debug(f"audio: {audio}")
     # logger.debug(f"video: {video}")
     return bids_properties_from_audio_video_info(audio, video, props=props)

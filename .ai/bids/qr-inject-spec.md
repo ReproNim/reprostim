@@ -42,14 +42,17 @@ the issue is a **proposal** and is listed in [Open Questions / TODOs](#open-ques
   `<videos.tsv dir>/derivatives/qr/<YYYY>/<MM>/<video name>.qrinfo.jsonl`, located from
   `reprostim_path`. `ParseSummary` is the last line of the file.
 - **Window:** records with `time_start` in
-  `[reprostim_offset, reprostim_offset + duration)` of the media row.
+  `[reprostim_offset, reprostim_offset + video_duration)` of the media row.
 - **Columns:** `qr_count` (records in the window), `qr_first_trigger_offset`
   (`time_start - reprostim_offset` of the first trigger), `qr_first_trigger_abstime` (time of
   day of its `data.time_formatted`, **no timezone conversion**, no anonymization).
 - **Unavailable data** (no JSONL, no content, or missing `reprostim_path`/`reprostim_offset`/
-  `duration`): the three columns are set to `n/a` and a warning is logged.
+  `video_duration`): the three columns are set to `n/a` and a warning is logged.
 - **Invalid data** (bad JSON, no `ParseSummary`, `exit_code != 0`, other video name): row
   error, columns unchanged, non-zero exit code.
+
+`reprostim_isotime_start`, `video_duration` and `video_framecount` are filled by `bids-inject`,
+not by this tool.
 
 Not implemented: `_events.tsv`/`events.json`, `parse` fallback, date anonymization.
 
