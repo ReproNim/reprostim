@@ -95,7 +95,7 @@ def test_calc_qr_columns_uses_first_trigger():
         _qr(106.5, clock="08:14:54.443698"),
         _qr(108.0, clock="08:14:56"),
     ]
-    assert calc_qr_columns(records, 100.0) == {
+    assert calc_qr_columns(_info(records), 100.0) == {
         "qr_count": 3,
         "qr_first_trigger_offset": 6.5,
         "qr_first_trigger_abstime": "08:14:54.443698",
@@ -103,7 +103,7 @@ def test_calc_qr_columns_uses_first_trigger():
 
 
 def test_calc_qr_columns_no_records():
-    assert calc_qr_columns([], 100.0) == {
+    assert calc_qr_columns(_info([]), 100.0) == {
         "qr_count": 0,
         "qr_first_trigger_offset": None,
         "qr_first_trigger_abstime": None,

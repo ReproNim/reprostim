@@ -23,7 +23,7 @@ from reprostim.bids.scans import (
     _format_bids_str,
     open_dataset_file,
 )
-from reprostim.qr.parse import QrInfo, QrRecord, parse_qrinfo_jsonl
+from reprostim.qr.parse import QrInfo, parse_qrinfo_jsonl
 from reprostim.video.audit import build_qrinfo_path
 
 # initialize the logger
@@ -105,18 +105,19 @@ def _filter_qr_records(info: QrInfo, offset: float, duration: float) -> QrInfo:
     )
 
 
-def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
-    """Calculate the ``qr_*`` column values for the QR records of one clip.
+def calc_qr_columns(info: QrInfo, offset: float) -> dict:
+    """Calculate the ``qr_*`` column values for the QR data of one clip.
 
     The trigger clock time is taken as is, without timezone conversion.
 
-    :param records: QR records of the clip, see :func:`load_qrinfo`.
+    :param info: QR data of the clip, see :func:`load_qrinfo`.
     :param offset: Clip start in the source video, in seconds.
     :returns: Mapping of every name in :data:`~reprostim.bids.scans.QR_COLS`
         to its value.
     """
     trigger = next(
-        (r for r in records if (r.data or {}).get("event") == _TRIGGER_EVENT), None
+        (r for r in info.records if (r.data or {}).get("event") == _TRIGGER_EVENT),
+        None,
     )
     trigger_offset: Optional[float] = None
     trigger_abstime: Optional[str] = None
@@ -126,7 +127,7 @@ def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
         if value:
             trigger_abstime = datetime.fromisoformat(value).time().isoformat()
     return {
-        "qr_count": len(records),
+        "qr_count": len(info.records),
         "qr_first_trigger_offset": trigger_offset,
         "qr_first_trigger_abstime": trigger_abstime,
     }
@@ -275,7 +276,7 @@ def update_qr_cols(record: ScanRecord, info: Optional[QrInfo]) -> bool:
             setattr(record, c, None)
         return False
 
-    values = calc_qr_columns(info.records, record.reprostim_offset)
+    values = calc_qr_columns(info, record.reprostim_offset)
     for c, v in values.items():
         setattr(record, c, v)
     logger.info(f"QR columns             : {values}")
