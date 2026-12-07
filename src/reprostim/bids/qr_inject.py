@@ -230,8 +230,8 @@ def load_qrinfo(
     # lexists: let a git-annex symlink without local content through
     if not os.path.lexists(path):
         logger.warning(
-            f"QR data unavailable, no qrinfo.jsonl for {record.reprostim_path}: "
-            f"{record.filename}"
+            f"QR data unavailable, qrinfo.jsonl not found at {path} "
+            f"(video {record.reprostim_path}): {record.filename}"
         )
         return None
 
