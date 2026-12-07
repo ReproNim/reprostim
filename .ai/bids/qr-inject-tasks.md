@@ -31,6 +31,7 @@ need confirmation first (see spec "Open Questions / TODOs").
       calculate and fill `qr_count`, `qr_first_trigger_offset`, `qr_first_trigger_abstime`
 - [x] `InjectMode.QR` in `bids/inject.py` processes media rows only
 - [x] `n/a` + warning for unavailable data; row error for invalid data
+- [x] `_events.tsv` written next to the media file (`QrEventRecord`, `QrEventsModel`, `build_qr_events`, `save_qr_events`); `--overwrite`/`--dry-run` honoured
 - [x] `tests/bids/test_qr_inject.py`
 
 ## CLI Options (`cli/cmd_bids_qr_inject.py`)

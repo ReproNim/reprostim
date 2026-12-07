@@ -26,7 +26,13 @@ from reprostim.__about__ import __version__
 from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
 from reprostim.bids.media import BidsMediaProperty
 from reprostim.bids.properties import bids_properties_from_ffprobe
-from reprostim.bids.qr_inject import update_qr_cols
+from reprostim.bids.qr_inject import (
+    QrEventsModel,
+    build_qr_events,
+    load_qrinfo,
+    save_qr_events,
+    update_qr_cols,
+)
 from reprostim.bids.scans import (
     REPROSTIM_COLS,
     InjectMode,
@@ -735,6 +741,46 @@ def _is_ignored_path(ctx: BiContext, path: str) -> bool:
     return False
 
 
+def _save_qr_events(ctx: BiContext, sr: ScanRecord, events: QrEventsModel) -> None:
+    """Write the QR events file of a media row according to ``--overwrite``.
+
+    ``skip`` leaves an existing file, ``error`` reports it as an error, while
+    ``force`` and ``always`` replace it. Nothing is written in dry-run mode.
+
+    :param ctx: Processing context.
+    :type ctx: BiContext
+    :param sr: Media row the events belong to.
+    :type sr: ScanRecord
+    :param events: Events to write.
+    :type events: QrEventsModel
+    """
+    if os.path.lexists(events.path):
+        if ctx.overwrite == OverwriteMode.SKIP:
+            logger.info(f"Events already exist, skipping ({events.path}).")
+            return
+        if ctx.overwrite == OverwriteMode.ERROR:
+            err_msg = f"Events already exist ({events.path})"
+            logger.error(err_msg)
+            ctx.summary.errors.append(f"{sr.filename}: {err_msg}")
+            ctx.summary.n_errors += 1
+            return
+
+    if ctx.dry_run:
+        msg = f"Would write {len(events.records)} QR events to {events.path}"
+        logger.info(msg)
+        if ctx.out_func:
+            ctx.out_func(f"[DRY-RUN] {msg}")
+        return
+
+    try:
+        save_qr_events(events)
+    except OSError as e:
+        err_msg = f"Failed to write {events.path}: {e}"
+        logger.error(err_msg)
+        ctx.summary.errors.append(f"{sr.filename}: {err_msg}")
+        ctx.summary.n_errors += 1
+
+
 def _do_inject_qr_scans(ctx: BiContext, path: str):
     """Fill the ``qr_*`` columns of the media rows of one ``*_scans.tsv`` file.
 
@@ -774,7 +820,14 @@ def _do_inject_qr_scans(ctx: BiContext, path: str):
         ctx.summary.n_processed += 1
         logger.info(f"Processing media row   : {sr.filename}")
         try:
-            filled = update_qr_cols(sr, ctx.videos_tsv, cache)
+            info = load_qrinfo(sr, ctx.videos_tsv, cache)
+            events = None
+            if info is not None:
+                events = build_qr_events(
+                    _calc_qr_events_path(os.path.join(scans_dir, sr.filename)),
+                    info,
+                    sr.reprostim_offset,
+                )
         except ValueError as e:
             logger.error(f"Invalid QR data: {e}")
             ctx.summary.errors.append(f"{sr.filename}: {e}")
@@ -782,10 +835,13 @@ def _do_inject_qr_scans(ctx: BiContext, path: str):
             continue
 
         n_updated += 1
-        if filled:
+        if update_qr_cols(sr, info):
             ctx.summary.n_injected += 1
         else:
             ctx.summary.n_skipped += 1
+
+        if events is not None:
+            _save_qr_events(ctx, sr, events)
 
     if n_updated and not ctx.dry_run:
         save_scans_model(scans, ctx.inject_mode)

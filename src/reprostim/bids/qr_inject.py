@@ -87,20 +87,22 @@ def _load_qrinfo_jsonl(path: str) -> QrInfo:
         return parse_qrinfo_jsonl(f)
 
 
-def filter_qr_records(
-    records: List[QrRecord], offset: float, duration: float
-) -> List[QrRecord]:
+def _filter_qr_records(info: QrInfo, offset: float, duration: float) -> QrInfo:
     """Select QR records starting within ``[offset, offset + duration)``.
 
-    :param records: QR records of the source video.
+    :param info: QR data of the source video, not modified.
     :param offset: Clip start in the source video, in seconds.
     :param duration: Clip duration in seconds.
+    :returns: New QR data with the same summary and only the records of the clip.
     """
-    return [
-        r
-        for r in records
-        if r.time_start is not None and offset <= r.time_start < offset + duration
-    ]
+    return QrInfo(
+        summary=info.summary,
+        records=[
+            r
+            for r in info.records
+            if r.time_start is not None and offset <= r.time_start < offset + duration
+        ],
+    )
 
 
 def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
@@ -108,7 +110,7 @@ def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
 
     The trigger clock time is taken as is, without timezone conversion.
 
-    :param records: QR records of the clip, see :func:`filter_qr_records`.
+    :param records: QR records of the clip, see :func:`load_qrinfo`.
     :param offset: Clip start in the source video, in seconds.
     :returns: Mapping of every name in :data:`~reprostim.bids.scans.QR_COLS`
         to its value.
@@ -130,35 +132,40 @@ def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
     }
 
 
-def build_qr_events(
-    events_path: str, records: List[QrRecord], offset: float, frame_rate: float
-) -> QrEventsModel:
-    """Build the events of one media file from its QR records.
+def build_qr_events(events_path: str, info: QrInfo, offset: float) -> QrEventsModel:
+    """Build the events of one media file from its QR data.
 
     Times and frame numbers are converted from the source video to the media
     file, which starts at *offset* of the source video.
 
     :param events_path: Path of the ``_events.tsv`` file of the media file.
-    :param records: QR records of the clip, see :func:`filter_qr_records`.
+    :param info: QR data of the clip, see :func:`load_qrinfo`. The frame rate of
+        the source video is taken from its summary.
     :param offset: Clip start in the source video, in seconds.
-    :param frame_rate: Frame rate of the source video, see
-        ``ParseSummary.video_frame_rate``.
     :returns: Events model with records sorted by ``onset``.
+    :raises ValueError: If the frame rate is unknown or a record has no times or
+        frames.
     """
+    frame_rate = info.summary.video_frame_rate
+    if not frame_rate:
+        raise ValueError("Frame rate of the source video is unknown")
     offset_frames = round(offset * frame_rate)
 
-    events = [
-        QrEventRecord(
-            onset=round(r.time_start - offset, 3),
-            duration=round(r.time_end - r.time_start, 3),
-            isotime_start=r.isotime_start,
-            isotime_end=r.isotime_end,
-            frame_start=r.frame_start - offset_frames,
-            frame_end=r.frame_end - offset_frames,
-            data=r.data,
+    events = []
+    for r in info.records:
+        if None in (r.time_start, r.time_end, r.frame_start, r.frame_end):
+            raise ValueError(f"Incomplete QR record: {r}")
+        events.append(
+            QrEventRecord(
+                onset=round(r.time_start - offset, 3),
+                duration=round(r.time_end - r.time_start, 3),
+                isotime_start=r.isotime_start,
+                isotime_end=r.isotime_end,
+                frame_start=r.frame_start - offset_frames,
+                frame_end=r.frame_end - offset_frames,
+                data=r.data,
+            )
         )
-        for r in records
-    ]
     return QrEventsModel(
         path=events_path,
         records=sorted(events, key=lambda e: e.onset),
@@ -190,49 +197,53 @@ def save_qr_events(model: QrEventsModel) -> None:
     logger.debug(f"Saved {len(model.records)} QR events to: {model.path}")
 
 
-def _reset_qr_columns(record: ScanRecord, reason: str) -> bool:
-    logger.warning(f"QR columns set to n/a, {reason}: {record.filename}")
-    for c in QR_COLS:
-        setattr(record, c, None)
-    return False
-
-
-def update_qr_cols(
+def load_qrinfo(
     record: ScanRecord,
     videos_tsv: str,
     cache: Optional[Dict[str, QrInfo]] = None,
-) -> bool:
-    """Fill the ``qr_*`` fields of a media row from its source video QR data.
+) -> Optional[QrInfo]:
+    """Load the QR data of the source video of a media row.
 
-    When the QR data cannot be located, the fields are set to ``None``
-    (written as ``n/a``) and a warning is logged.
-
-    :param record: Media row to update in place.
+    :param record: Media row, with ``reprostim_path``, ``reprostim_offset`` and
+        ``video_duration`` set.
     :param videos_tsv: Path to ``videos.tsv``; QR data is located relative to
         its directory.
     :param cache: Optional cache of loaded files, shared between rows of the
         same source video.
-    :returns: ``True`` if filled from QR data, ``False`` if set to ``n/a``.
-    :raises ValueError: If the QR data file is invalid; *record* is unchanged.
+    :returns: The QR data limited to the records of the clip, or ``None`` (with a
+        warning logged) when it cannot be located.
+    :raises ValueError: If the QR data file is invalid.
     """
-    offset = record.reprostim_offset
-    duration = record.video_duration
-    if not record.reprostim_path or offset is None or duration is None:
-        return _reset_qr_columns(
-            record, "reprostim_path, reprostim_offset or video_duration is missing"
+    if (
+        not record.reprostim_path
+        or record.reprostim_offset is None
+        or record.video_duration is None
+    ):
+        logger.warning(
+            "QR data unavailable, reprostim_path, reprostim_offset or "
+            f"video_duration is missing: {record.filename}"
         )
+        return None
 
     path = build_qrinfo_path(videos_tsv, record.reprostim_path)
     # lexists: let a git-annex symlink without local content through
     if not os.path.lexists(path):
-        return _reset_qr_columns(record, f"no qrinfo.jsonl for {record.reprostim_path}")
+        logger.warning(
+            f"QR data unavailable, no qrinfo.jsonl for {record.reprostim_path}: "
+            f"{record.filename}"
+        )
+        return None
 
     cache = {} if cache is None else cache
     if path not in cache:
         try:
             cache[path] = _load_qrinfo_jsonl(path)
         except FileNotFoundError:
-            return _reset_qr_columns(record, f"content not available for {path}")
+            logger.warning(
+                f"QR data unavailable, content not available for {path}: "
+                f"{record.filename}"
+            )
+            return None
         except ValueError as e:
             raise ValueError(f"{e}: {path}") from e
     info = cache[path]
@@ -247,8 +258,24 @@ def update_qr_cols(
         raise ValueError(
             f"{path} describes {info.summary.video_file_name!r}, expected {name!r}"
         )
+    # the cached file is shared by all clips of the source video: keep it whole
+    return _filter_qr_records(info, record.reprostim_offset, record.video_duration)
 
-    values = calc_qr_columns(filter_qr_records(info.records, offset, duration), offset)
+
+def update_qr_cols(record: ScanRecord, info: Optional[QrInfo]) -> bool:
+    """Fill the ``qr_*`` fields of a media row from its source video QR data.
+
+    :param record: Media row to update in place.
+    :param info: QR data of the clip, see :func:`load_qrinfo`. With ``None`` the
+        fields are set to ``None`` (written as ``n/a``).
+    :returns: ``True`` if filled from QR data, ``False`` if set to ``n/a``.
+    """
+    if info is None:
+        for c in QR_COLS:
+            setattr(record, c, None)
+        return False
+
+    values = calc_qr_columns(info.records, record.reprostim_offset)
     for c, v in values.items():
         setattr(record, c, v)
     logger.info(f"QR columns             : {values}")

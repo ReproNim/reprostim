@@ -46,15 +46,28 @@ the issue is a **proposal** and is listed in [Open Questions / TODOs](#open-ques
 - **Columns:** `qr_count` (records in the window), `qr_first_trigger_offset`
   (`time_start - reprostim_offset` of the first trigger), `qr_first_trigger_abstime` (time of
   day of its `data.time_formatted`, **no timezone conversion**, no anonymization).
+- **Events file:** the same filtered records are written to
+  `…_recording-reprostim_events[__dup-NN].tsv` next to the media file, with the columns
+  `onset`, `duration`, `trial_type` (`qr`), `isotime_start`, `isotime_end`, `frame_start`,
+  `frame_end`, `data` (compact JSON, `csv`-quoted). `onset` and the frame numbers are relative
+  to the media file (source video value minus `reprostim_offset`, frames via the source
+  frame rate). Sorted by `onset`; header only when the window holds no codes. The file name
+  is built by `bids/inject.py`, the content by `bids/qr_inject.py`.
+- **`--overwrite`** applies to an existing events file: `skip` (default) keeps it, `error`
+  reports an error, `force`/`always` replace it. The `_scans.tsv` columns are always
+  refreshed. `--dry-run` writes nothing and prints what would be written.
 - **Unavailable data** (no JSONL, no content, or missing `reprostim_path`/`reprostim_offset`/
-  `video_duration`): the three columns are set to `n/a` and a warning is logged.
-- **Invalid data** (bad JSON, no `ParseSummary`, `exit_code != 0`, other video name): row
-  error, columns unchanged, non-zero exit code.
+  `video_duration`): the three columns are set to `n/a`, a warning is logged and **no events
+  file is written** (an existing one is left alone).
+- **Invalid data** (bad JSON, no `ParseSummary`, `exit_code != 0`, other video name, unknown
+  frame rate, a record without times or frames): row error, columns and events unchanged,
+  non-zero exit code.
 
 `reprostim_isotime_start`, `video_duration` and `video_framecount` are filled by `bids-inject`,
 not by this tool.
 
-Not implemented: `_events.tsv`/`events.json`, `parse` fallback, date anonymization.
+Not implemented: `events.json`, `parse` fallback, date anonymization. The events are written
+next to the media file only (`--layout nearby`).
 
 ---
 
