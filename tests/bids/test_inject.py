@@ -22,6 +22,7 @@ from reprostim.bids.inject import (
     _calc_bids_output_stem,
     _calc_media_acq_time,
     _calc_media_suffix,
+    _calc_qr_events_path,
     _do_inject_scans_json,
     _find_bids_root,
     _load_default_scans_json,
@@ -1583,3 +1584,26 @@ def test_scans_tsv_media_row_written_when_frame_count_fails(tmp_path):
 
     assert ret == 0
     assert _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]["video_framecount"] == "n/a"
+
+
+@pytest.mark.parametrize(
+    "media,expected",
+    [
+        ("func/a_recording-reprostim_audiovideo.mkv", "func/a_recording-reprostim"),
+        ("a_recording-reprostim_video.mkv", "a_recording-reprostim"),
+        ("a_recording-reprostim_audio.mkv", "a_recording-reprostim"),
+    ],
+)
+def test_calc_qr_events_path(media, expected):
+    assert _calc_qr_events_path(media) == f"{expected}_events.tsv"
+
+
+def test_calc_qr_events_path_keeps_reproin_suffix():
+    assert _calc_qr_events_path("a_recording-reprostim_audiovideo__dup-01.mkv") == (
+        "a_recording-reprostim_events__dup-01.tsv"
+    )
+
+
+def test_calc_qr_events_path_not_media_raises():
+    with pytest.raises(ValueError):
+        _calc_qr_events_path("func/a_bold.nii.gz")

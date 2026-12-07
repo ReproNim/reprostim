@@ -4,6 +4,7 @@
 
 """Tests for reprostim.bids.qr_inject and the QR mode of bids inject."""
 
+import csv
 import json
 
 import pytest
@@ -11,9 +12,12 @@ import pytest
 from reprostim.bids.inject import do_main
 from reprostim.bids.qr_inject import (
     QrEventRecord,
+    QrEventsModel,
     _load_qrinfo_jsonl,
+    build_qr_events,
     calc_qr_columns,
     filter_qr_records,
+    save_qr_events,
     update_qr_cols,
 )
 from reprostim.bids.scans import InjectMode, ScanRecord
@@ -235,3 +239,72 @@ def test_qr_event_record_columns_and_defaults():
     ]
     assert event.trial_type == "qr"
     assert event.data is None
+
+
+def test_build_qr_events_converts_to_clip_time_and_frames():
+    def _record(time_start, frame_start):
+        return QrRecord(
+            time_start=time_start,
+            time_end=time_start + 0.5,
+            frame_start=frame_start,
+            frame_end=frame_start + 30,
+            isotime_start="2025-08-11T08:14:54.411000",
+            data={"event": "trigger"},
+        )
+
+    # records are given out of order
+    model = build_qr_events(
+        "a_recording-reprostim_events.tsv",
+        [_record(103.0, 6180), _record(101.0, 6060)],
+        100.0,
+        60.0,
+    )
+    assert model.path == "a_recording-reprostim_events.tsv"
+    events = model.records
+
+    assert [(e.onset, e.duration) for e in events] == [(1.0, 0.5), (3.0, 0.5)]
+    assert [(e.frame_start, e.frame_end) for e in events] == [(60, 90), (180, 210)]
+    assert events[0].trial_type == "qr"
+    assert events[0].isotime_start.isoformat() == "2025-08-11T08:14:54.411000"
+    assert events[0].isotime_end is None
+    assert events[0].data == {"event": "trigger"}
+
+
+def test_build_qr_events_no_records():
+    assert build_qr_events("a_events.tsv", [], 100.0, 60.0).records == []
+
+
+def test_save_qr_events_round_trip(tmp_path):
+    data = {"event": "trigger", "keys": ["5"], "note": 'a "quoted"\tvalue\n'}
+    path = tmp_path / "a_events.tsv"
+    event = QrEventRecord(onset=1.0, duration=0.5, data=data)
+    save_qr_events(QrEventsModel(path=str(path), records=[event]))
+
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        assert reader.fieldnames == list(QrEventRecord.model_fields)
+        rows = list(reader)
+
+    assert len(rows) == 1
+    assert (rows[0]["onset"], rows[0]["trial_type"]) == ("1.0", "qr")
+    assert rows[0]["frame_start"] == "n/a"
+    assert json.loads(rows[0]["data"]) == data
+
+
+def test_save_qr_events_empty_writes_header_only(tmp_path):
+    path = tmp_path / "a_events.tsv"
+    save_qr_events(QrEventsModel(path=str(path)))
+    assert path.read_text() == "\t".join(QrEventRecord.model_fields) + "\n"
+
+
+def test_save_qr_events_replaces_readonly_symlink(tmp_path):
+    target = tmp_path / "annexed"
+    target.write_text("old")
+    target.chmod(0o444)
+    path = tmp_path / "a_events.tsv"
+    path.symlink_to(target)
+
+    save_qr_events(QrEventsModel(path=str(path)))
+
+    assert not path.is_symlink()
+    assert target.read_text() == "old"

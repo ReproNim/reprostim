@@ -303,11 +303,21 @@ def _parse_bids_str(value: Optional[str]) -> Optional[str]:
 def _format_bids_str(value) -> str:
     """Serialise a field value to a TSV cell string, using ``'n/a'`` for ``None``.
 
-    :param value: Value to serialise; any type accepted by ``str()``.
+    A ``datetime`` is written as ISO 8601 and a ``dict`` as compact JSON, which
+    escapes tabs and newlines so it fits in one cell. Anything else is
+    converted with ``str()``.
+
+    :param value: Value to serialise.
     :returns: String representation, or ``'n/a'`` when *value* is ``None``.
     :rtype: str
     """
-    return "n/a" if value is None else str(value)
+    if value is None:
+        return "n/a"
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return json.dumps(value, separators=(",", ":"))
+    return str(value)
 
 
 def _get_mode_cols(inject_mode: InjectMode) -> List[str]:
@@ -330,7 +340,9 @@ def _get_mode_cols(inject_mode: InjectMode) -> List[str]:
 # Matches the Output A media filename suffix, e.g.
 # "..._recording-reprostim_audiovideo.mkv". Capture group 1 ("video" / "audio"
 # / "audiovideo") maps directly onto the ScanRecordKind.REPROSTIM_* values.
-_MEDIA_FILENAME_RE = re.compile(r"_recording-reprostim_(video|audio|audiovideo)\.mkv$")
+_MEDIA_FILENAME_RE = re.compile(
+    r"_recording-reprostim_(video|audio|audiovideo)(__\S+?)?\.mkv$"
+)
 
 
 def calc_scan_record_kind(filename: str) -> ScanRecordKind:

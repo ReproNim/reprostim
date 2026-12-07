@@ -411,6 +411,31 @@ def _calc_bids_output_stem(filename: str) -> Tuple[str, str]:
     return stem, reproin_suffix
 
 
+# "_recording-reprostim_<type>[<ReproIn suffix>].mkv" end of a media file name
+_MEDIA_NAME_RE = re.compile(
+    r"(_recording-reprostim)_(?:video|audio|audiovideo)(__\S+?)?\.mkv$"
+)
+
+
+def _calc_qr_events_path(media_path: str) -> str:
+    """Return the QR codes ``_events.tsv`` path of a media file.
+
+    ``*_recording-reprostim_audiovideo.mkv`` (or ``_video``, ``_audio``) gives
+    ``*_recording-reprostim_events.tsv`` next to it. A ReproIn suffix such as
+    ``__dup-01`` is kept after ``_events``. The filesystem is not accessed.
+
+    :param media_path: Path of the injected media file.
+    :type media_path: str
+    :returns: Path of the events file.
+    :rtype: str
+    :raises ValueError: If *media_path* is not a ReproStim media file name.
+    """
+    path, n = _MEDIA_NAME_RE.subn(r"\1_events\2.tsv", media_path)
+    if not n:
+        raise ValueError(f"Not a ReproStim media file name: {media_path}")
+    return path
+
+
 def _call_split_video(
     ctx: BiContext,
     scans_path: str,

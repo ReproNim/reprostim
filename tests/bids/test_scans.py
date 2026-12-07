@@ -6,6 +6,7 @@
 
 import csv
 import io
+import json
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -62,6 +63,11 @@ NY = ZoneInfo("America/New_York")  # UTC-5 (winter) / UTC-4 (summer)
             ScanRecordKind.REPROSTIM_AUDIOVIDEO,
         ),
         ("func/sub-qa_ses-20250814_acq-faX77_bold.nii.gz", ScanRecordKind.NIFTI_GZ),
+        (
+            "func/"
+            "sub-qa_ses-20250814_acq-faX77_recording-reprostim_audiovideo__dup-01.mkv",
+            ScanRecordKind.REPROSTIM_AUDIOVIDEO,
+        ),
         ("anat/sub-qa_ses-20250814_T1w.nii", ScanRecordKind.NIFTI),
         (
             "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_events.tsv",
@@ -211,6 +217,21 @@ def test_format_bids_str_string_passthrough():
 
 def test_format_bids_str_zero():
     assert _format_bids_str(0.0) == "0.0"
+
+
+def test_format_bids_str_datetime_is_iso_with_t_separator():
+    assert (
+        _format_bids_str(datetime(2025, 8, 11, 8, 14, 54, 411000))
+        == "2025-08-11T08:14:54.411000"
+    )
+
+
+def test_format_bids_str_dict_is_compact_json_in_one_line():
+    value = {"event": "trigger", "keys": ["5"], "note": "a\tb\nc"}
+    cell = _format_bids_str(value)
+    assert "\t" not in cell and "\n" not in cell
+    assert json.loads(cell) == value
+    assert cell.startswith('{"event":"trigger",')
 
 
 # ===========================================================================

@@ -9,6 +9,7 @@ media row's source video and fill the ``qr_*`` columns of ``_scans.tsv``.
 See .ai/bids/qr-inject-spec.md for the full specification.
 """
 
+import csv
 import logging
 import os
 from datetime import datetime
@@ -16,7 +17,12 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from reprostim.bids.scans import QR_COLS, ScanRecord, open_dataset_file
+from reprostim.bids.scans import (
+    QR_COLS,
+    ScanRecord,
+    _format_bids_str,
+    open_dataset_file,
+)
 from reprostim.qr.parse import QrInfo, QrRecord, parse_qrinfo_jsonl
 from reprostim.video.audit import build_qrinfo_path
 
@@ -57,6 +63,15 @@ class QrEventRecord(BaseModel):
     )
     data: Optional[dict] = Field(
         default=None, description="Full decoded QR code payload."
+    )
+
+
+class QrEventsModel(BaseModel):
+    """A QR codes ``_events.tsv`` file of a media file."""
+
+    path: str = Field(..., description="Path to the ``_events.tsv`` file")
+    records: List[QrEventRecord] = Field(
+        default_factory=list, description="Events in file order"
     )
 
 
@@ -113,6 +128,66 @@ def calc_qr_columns(records: List[QrRecord], offset: float) -> dict:
         "qr_first_trigger_offset": trigger_offset,
         "qr_first_trigger_abstime": trigger_abstime,
     }
+
+
+def build_qr_events(
+    events_path: str, records: List[QrRecord], offset: float, frame_rate: float
+) -> QrEventsModel:
+    """Build the events of one media file from its QR records.
+
+    Times and frame numbers are converted from the source video to the media
+    file, which starts at *offset* of the source video.
+
+    :param events_path: Path of the ``_events.tsv`` file of the media file.
+    :param records: QR records of the clip, see :func:`filter_qr_records`.
+    :param offset: Clip start in the source video, in seconds.
+    :param frame_rate: Frame rate of the source video, see
+        ``ParseSummary.video_frame_rate``.
+    :returns: Events model with records sorted by ``onset``.
+    """
+    offset_frames = round(offset * frame_rate)
+
+    events = [
+        QrEventRecord(
+            onset=round(r.time_start - offset, 3),
+            duration=round(r.time_end - r.time_start, 3),
+            isotime_start=r.isotime_start,
+            isotime_end=r.isotime_end,
+            frame_start=r.frame_start - offset_frames,
+            frame_end=r.frame_end - offset_frames,
+            data=r.data,
+        )
+        for r in records
+    ]
+    return QrEventsModel(
+        path=events_path,
+        records=sorted(events, key=lambda e: e.onset),
+    )
+
+
+def save_qr_events(model: QrEventsModel) -> None:
+    """Write a :class:`QrEventsModel` to its file, replacing an existing one.
+
+    Written with :mod:`csv`, like ``_scans.tsv``: ``data`` is a compact JSON
+    string, which ``csv`` quotes as needed. With no events only the header is
+    written. Whether an existing file may be replaced is up to the caller.
+
+    :param model: Events to write, in order, to ``model.path``.
+    """
+    columns = list(QrEventRecord.model_fields)
+
+    # an annexed file is a read-only symlink: remove it instead of writing through
+    if os.path.lexists(model.path):
+        os.remove(model.path)
+    with open(model.path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=columns, delimiter="\t", lineterminator="\n"
+        )
+        writer.writeheader()
+        writer.writerows(
+            {c: _format_bids_str(getattr(e, c)) for c in columns} for e in model.records
+        )
+    logger.debug(f"Saved {len(model.records)} QR events to: {model.path}")
 
 
 def _reset_qr_columns(record: ScanRecord, reason: str) -> bool:
