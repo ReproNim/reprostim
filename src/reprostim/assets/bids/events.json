@@ -1,0 +1,39 @@
+{
+  "onset": {
+    "LongName": "Onset of the QR code",
+    "Description": "Time from the start of the injected recording to the moment the QR code appeared",
+    "Units": "s"
+  },
+  "duration": {
+    "LongName": "Duration of the QR code",
+    "Description": "Time the QR code stayed visible in the injected recording",
+    "Units": "s"
+  },
+  "trial_type": {
+    "LongName": "Event type",
+    "Description": "Type of the event",
+    "Levels": {
+      "qr": "QR code displayed on the screen and decoded from the injected recording"
+    }
+  },
+  "isotime_start": {
+    "LongName": "Time the QR code appeared",
+    "Description": "ISO 8601 time, without timezone (local time of the host which recorded the video), when the QR code appeared"
+  },
+  "isotime_end": {
+    "LongName": "Time the QR code disappeared",
+    "Description": "ISO 8601 time, without timezone (local time of the host which recorded the video), when the QR code disappeared"
+  },
+  "frame_start": {
+    "LongName": "First frame of the QR code",
+    "Description": "Number of the first video frame with the QR code, counted from the start of the injected recording"
+  },
+  "frame_end": {
+    "LongName": "Last frame of the QR code",
+    "Description": "Number of the last video frame with the QR code, counted from the start of the injected recording"
+  },
+  "data": {
+    "LongName": "QR code payload",
+    "Description": "Full decoded QR code payload as a JSON string"
+  }
+}

@@ -66,7 +66,13 @@ the issue is a **proposal** and is listed in [Open Questions / TODOs](#open-ques
 `reprostim_isotime_start`, `video_duration` and `video_framecount` are filled by `bids-inject`,
 not by this tool.
 
-Not implemented: `events.json`, `parse` fallback, date anonymization. The events are written
+- **`events.json`:** `<dataset>/events.json` is created from the packaged sample
+  `assets/bids/events.json` when it does not exist (also in `--dry-run`, as a report only). An
+  existing file is never modified, as it may describe the task events of the dataset. Note that a
+  top-level `events.json` is inherited by every `_events.tsv` of the dataset, unless a file closer
+  to the data redefines the same key. No HED tags yet.
+
+Not implemented: HED tags, `parse` fallback, date anonymization. The events are written
 next to the media file only (`--layout nearby`).
 
 ---

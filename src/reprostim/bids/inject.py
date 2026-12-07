@@ -1022,6 +1022,28 @@ def _do_inject_dir(ctx: BiContext, path: str):
             _do_inject_dir(ctx, entry.path)
 
 
+def _get_assets_bids_dir():
+    """Return the directory of the packaged BIDS assets (``assets/bids``).
+
+    :returns: Directory holding the sample ``scans.json`` parts and
+        ``events.json``.
+    :rtype: importlib.abc.Traversable
+    """
+    return files("reprostim") / "assets" / "bids"
+
+
+def _load_default_events_json() -> dict:
+    """Load the packaged default BIDS ``events.json`` data-dictionary sample.
+
+    The sample describes the columns of the QR codes ``_events.tsv`` files
+    written by ``bids-qr-inject``.
+
+    :returns: The ``events.json`` data dictionary.
+    :rtype: dict
+    """
+    return json.loads((_get_assets_bids_dir() / "events.json").read_text())
+
+
 def _load_default_scans_json(
     inject_mode: InjectMode = InjectMode.REPROSTIM,
 ) -> dict:
@@ -1050,7 +1072,7 @@ def _load_default_scans_json(
     }
     parts = ["scans_base.json", mode_parts[InjectMode(inject_mode)]]
 
-    assets_dir = files("reprostim") / "assets" / "bids"
+    assets_dir = _get_assets_bids_dir()
     merged: dict = {}
     for name in parts:
         merged.update(json.loads((assets_dir / name).read_text()))
@@ -1128,11 +1150,41 @@ def _do_inject_scans_json(ctx: BiContext) -> None:
         ctx.out_func(f"[DRY-RUN] {msg}" if ctx.dry_run else msg)
 
 
+def _do_inject_events_json(ctx: BiContext) -> None:
+    """Create ``<dataset_home>/events.json`` from the packaged sample if missing.
+
+    An existing ``events.json`` is never modified, as it may describe other
+    events files of the dataset. Honours ``ctx.dry_run``: when set, reports
+    what would be created and writes nothing.
+
+    :param ctx: Processing context; uses ``ctx.dataset_home``, ``ctx.dry_run``
+        and ``ctx.out_func``.
+    :type ctx: BiContext
+    """
+    events_json_path = os.path.join(ctx.dataset_home, "events.json")
+    if os.path.lexists(events_json_path):
+        logger.debug(f"{events_json_path} already exists, left untouched")
+        return
+
+    if ctx.dry_run:
+        msg = f"Would create {events_json_path}"
+    else:
+        with open(events_json_path, "w") as f:
+            json.dump(_load_default_events_json(), f, indent=2)
+            f.write("\n")
+        msg = f"Created {events_json_path}"
+    logger.info(msg)
+    if ctx.out_func:
+        ctx.out_func(f"[DRY-RUN] {msg}" if ctx.dry_run else msg)
+
+
 def _do_inject_all(ctx: BiContext, paths: List[str]):
     """Dispatch injection across a mixed list of file and directory paths.
 
     First ensures ``<dataset_home>/scans.json`` exists and has every default
-    field (see :func:`_do_inject_scans_json`). Then, for each entry in
+    field (see :func:`_do_inject_scans_json`) and, in QR mode, that
+    ``<dataset_home>/events.json`` exists (see :func:`_do_inject_events_json`).
+    Then, for each entry in
     *paths*: regular files are forwarded to :func:`_do_inject_scans`;
     directories are forwarded to :func:`_do_inject_dir` (which honours
     ``ctx.recursive``); anything else is logged as a warning and skipped.
@@ -1143,6 +1195,8 @@ def _do_inject_all(ctx: BiContext, paths: List[str]):
     :type paths: List[str]
     """
     _do_inject_scans_json(ctx)
+    if ctx.inject_mode == InjectMode.QR:
+        _do_inject_events_json(ctx)
 
     # iterate over paths and depending on whether it's a file or directory,
     # process accordingly

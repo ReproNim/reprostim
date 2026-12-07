@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from reprostim.bids.inject import do_main
+from reprostim.bids.inject import _load_default_events_json, do_main
 from reprostim.bids.qr_inject import (
     QrEventRecord,
     QrEventsModel,
@@ -454,3 +454,37 @@ def test_load_qrinfo_returns_only_records_of_the_clip(tmp_path):
     assert [r.time_start for r in info.records] == [103.0]
     # the cache keeps the whole file for the other clips of the same video
     assert len(next(iter(cache.values())).records) == 3
+
+
+def test_default_events_json_describes_every_events_column():
+    default = _load_default_events_json()
+    assert list(default) == list(QrEventRecord.model_fields)
+    assert "qr" in default["trial_type"]["Levels"]
+
+
+def test_do_main_qr_mode_creates_events_json_when_missing(tmp_path):
+    scans, videos = _write_dataset(tmp_path)
+
+    assert _run_qr(tmp_path, scans, videos) == 0
+
+    created = json.loads((tmp_path / "events.json").read_text())
+    assert created == _load_default_events_json()
+
+
+def test_do_main_qr_mode_keeps_existing_events_json(tmp_path):
+    scans, videos = _write_dataset(tmp_path)
+    (tmp_path / "events.json").write_text('{"custom": {}}')
+
+    assert _run_qr(tmp_path, scans, videos) == 0
+
+    assert (tmp_path / "events.json").read_text() == '{"custom": {}}'
+
+
+def test_do_main_qr_mode_dry_run_does_not_create_events_json(tmp_path):
+    scans, videos = _write_dataset(tmp_path)
+    lines = []
+
+    assert _run_qr(tmp_path, scans, videos, dry_run=True, out_func=lines.append) == 0
+
+    assert not (tmp_path / "events.json").exists()
+    assert any("Would create" in line and "events.json" in line for line in lines)

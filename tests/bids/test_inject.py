@@ -1607,3 +1607,14 @@ def test_calc_qr_events_path_keeps_reproin_suffix():
 def test_calc_qr_events_path_not_media_raises():
     with pytest.raises(ValueError):
         _calc_qr_events_path("func/a_bold.nii.gz")
+
+
+def test_reprostim_mode_does_not_create_events_json(tmp_path):
+    """events.json belongs to bids-qr-inject only."""
+    scans_tsv = _copy_bids_fixture(tmp_path)
+    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
+
+    _run([str(scans_tsv)], videos_tsv, dry_run=False)
+
+    assert (tmp_path / "scans.json").exists()
+    assert not (tmp_path / "events.json").exists()
