@@ -49,7 +49,7 @@ the issue is a **proposal** and is listed in [Open Questions / TODOs](#open-ques
 - **Events file:** the same filtered records are written to
   `…_recording-reprostim_events[__dup-NN].tsv` next to the media file, with the columns
   `onset`, `duration`, `trial_type` (`qr`), `isotime_start`, `isotime_end`, `frame_start`,
-  `frame_end`, `data` (compact JSON, `csv`-quoted). `onset` and the frame numbers are relative
+  `frame_end`, `data` (compact JSON in the cell as it is, without CSV quoting). `onset` and the frame numbers are relative
   to the media file (source video value minus `reprostim_offset`, frames via the source
   frame rate). Sorted by `onset`; header only when the window holds no codes. The file name
   is built by `bids/inject.py`, the content by `bids/qr_inject.py`.

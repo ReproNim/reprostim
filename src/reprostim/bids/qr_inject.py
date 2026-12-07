@@ -176,9 +176,11 @@ def build_qr_events(events_path: str, info: QrInfo, offset: float) -> QrEventsMo
 def save_qr_events(model: QrEventsModel) -> None:
     """Write a :class:`QrEventsModel` to its file, replacing an existing one.
 
-    Written with :mod:`csv`, like ``_scans.tsv``: ``data`` is a compact JSON
-    string, which ``csv`` quotes as needed. With no events only the header is
-    written. Whether an existing file may be replaced is up to the caller.
+    Written with :mod:`csv`, like ``_scans.tsv``, but without CSV quoting:
+    ``data`` is a compact JSON string put in its cell as it is. JSON escapes
+    tabs and newlines, so the cell never breaks the row. With no events only
+    the header is written. Whether an existing file may be replaced is up to
+    the caller.
 
     :param model: Events to write, in order, to ``model.path``.
     """
@@ -189,7 +191,12 @@ def save_qr_events(model: QrEventsModel) -> None:
         os.remove(model.path)
     with open(model.path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
-            f, fieldnames=columns, delimiter="\t", lineterminator="\n"
+            f,
+            fieldnames=columns,
+            delimiter="\t",
+            lineterminator="\n",
+            quoting=csv.QUOTE_NONE,
+            quotechar=None,
         )
         writer.writeheader()
         writer.writerows(

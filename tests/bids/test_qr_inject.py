@@ -299,6 +299,9 @@ def test_save_qr_events_round_trip(tmp_path):
     event = QrEventRecord(onset=1.0, duration=0.5, data=data)
     save_qr_events(QrEventsModel(path=str(path), records=[event]))
 
+    # the JSON is put in the cell as it is, without CSV quoting
+    assert '\t{"event":"trigger","keys":["5"],' in path.read_text()
+
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f, delimiter="\t")
         assert reader.fieldnames == list(QrEventRecord.model_fields)
