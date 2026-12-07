@@ -471,13 +471,30 @@ def test_do_main_qr_mode_creates_events_json_when_missing(tmp_path):
     assert created == _load_default_events_json()
 
 
-def test_do_main_qr_mode_keeps_existing_events_json(tmp_path):
+def test_do_main_qr_mode_adds_missing_fields_to_existing_events_json(tmp_path):
     scans, videos = _write_dataset(tmp_path)
-    (tmp_path / "events.json").write_text('{"custom": {}}')
+    custom = {"LongName": "Task event type", "Levels": {"go": "Go trial"}}
+    (tmp_path / "events.json").write_text(json.dumps({"trial_type": custom}))
 
     assert _run_qr(tmp_path, scans, videos) == 0
 
-    assert (tmp_path / "events.json").read_text() == '{"custom": {}}'
+    updated = json.loads((tmp_path / "events.json").read_text())
+    default = _load_default_events_json()
+    # existing fields are kept as they are, the others are added
+    assert updated["trial_type"] == custom
+    assert {k: v for k, v in updated.items() if k != "trial_type"} == {
+        k: v for k, v in default.items() if k != "trial_type"
+    }
+
+
+def test_do_main_qr_mode_complete_events_json_is_not_rewritten(tmp_path):
+    scans, videos = _write_dataset(tmp_path)
+    text = json.dumps(_load_default_events_json())  # no indent: easy to spot a rewrite
+    (tmp_path / "events.json").write_text(text)
+
+    assert _run_qr(tmp_path, scans, videos) == 0
+
+    assert (tmp_path / "events.json").read_text() == text
 
 
 def test_do_main_qr_mode_dry_run_does_not_create_events_json(tmp_path):

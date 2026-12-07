@@ -1079,51 +1079,49 @@ def _load_default_scans_json(
     return merged
 
 
-def _do_inject_scans_json(ctx: BiContext) -> None:
-    """Ensure ``<dataset_home>/scans.json`` exists and has every default field.
+def _do_inject_bids_json(ctx: BiContext, file_name: str, default: dict) -> None:
+    """Ensure ``<dataset_home>/<file_name>`` exists, created from *default*.
 
-    Compares ``<dataset_home>/scans.json`` against the packaged default
-    sample for ``ctx.inject_mode`` (see :func:`_load_default_scans_json`):
-
-    - If ``scans.json`` doesn't exist yet, it is created from the default
-      sample verbatim.
-    - If it exists and already has every top-level field from the default
-      sample, nothing is written.
+    - If the file doesn't exist yet, it is created from *default* verbatim.
+    - If it exists and already has every top-level field from *default*,
+      nothing is written.
     - If it exists but is missing one or more default fields, those fields
       (and only those — existing fields are left untouched) are appended
       and the file is rewritten.
 
     Honours ``ctx.dry_run``: when set, logs/reports what would change but
-    writes nothing. A ``scans.json`` that fails to parse as JSON is reported
+    writes nothing. An existing file that fails to parse as JSON is reported
     as an error (via ``ctx.summary``) and left untouched rather than
     overwritten or raised as an exception.
 
-    :param ctx: Processing context; uses ``ctx.dataset_home``,
-        ``ctx.inject_mode``, ``ctx.dry_run``, ``ctx.out_func``, and
-        ``ctx.summary``.
+    :param ctx: Processing context; uses ``ctx.dataset_home``, ``ctx.dry_run``,
+        ``ctx.out_func`` and ``ctx.summary``.
     :type ctx: BiContext
+    :param file_name: Name of the JSON file in the dataset root.
+    :type file_name: str
+    :param default: Default content of the file.
+    :type default: dict
     """
-    scans_json_path = os.path.join(ctx.dataset_home, "scans.json")
-    default = _load_default_scans_json(ctx.inject_mode)
+    json_path = os.path.join(ctx.dataset_home, file_name)
 
-    if not os.path.isfile(scans_json_path):
+    if not os.path.lexists(json_path):
         if ctx.dry_run:
-            msg = f"Would create {scans_json_path}"
+            msg = f"Would create {json_path}"
         else:
-            with open(scans_json_path, "w") as f:
+            with open(json_path, "w") as f:
                 json.dump(default, f, indent=2)
                 f.write("\n")
-            msg = f"Created {scans_json_path}"
+            msg = f"Created {json_path}"
         logger.info(msg)
         if ctx.out_func:
             ctx.out_func(f"[DRY-RUN] {msg}" if ctx.dry_run else msg)
         return
 
     try:
-        with open(scans_json_path) as f:
+        with open(json_path) as f:
             existing = json.load(f)
     except json.JSONDecodeError as e:
-        err_msg = f"Failed to parse {scans_json_path}: {e}"
+        err_msg = f"Failed to parse {json_path}: {e}"
         logger.error(err_msg)
         ctx.summary.errors.append(err_msg)
         ctx.summary.n_errors += 1
@@ -1133,49 +1131,47 @@ def _do_inject_scans_json(ctx: BiContext) -> None:
 
     missing = {k: v for k, v in default.items() if k not in existing}
     if not missing:
-        logger.debug(f"{scans_json_path} already has all default fields")
+        logger.debug(f"{json_path} already has all default fields")
         return
 
     field_list = ", ".join(sorted(missing))
     if ctx.dry_run:
-        msg = f"Would add missing field(s) to {scans_json_path}: {field_list}"
+        msg = f"Would add missing field(s) to {json_path}: {field_list}"
     else:
         existing.update(missing)
-        with open(scans_json_path, "w") as f:
+        with open(json_path, "w") as f:
             json.dump(existing, f, indent=2)
             f.write("\n")
-        msg = f"Added missing field(s) to {scans_json_path}: {field_list}"
+        msg = f"Added missing field(s) to {json_path}: {field_list}"
     logger.info(msg)
     if ctx.out_func:
         ctx.out_func(f"[DRY-RUN] {msg}" if ctx.dry_run else msg)
+
+
+def _do_inject_scans_json(ctx: BiContext) -> None:
+    """Ensure ``<dataset_home>/scans.json`` exists and has every default field.
+
+    The default is the packaged sample for ``ctx.inject_mode``, see
+    :func:`_load_default_scans_json`. Missing fields are added to an existing
+    file, see :func:`_do_inject_bids_json`.
+
+    :param ctx: Processing context.
+    :type ctx: BiContext
+    """
+    _do_inject_bids_json(ctx, "scans.json", _load_default_scans_json(ctx.inject_mode))
 
 
 def _do_inject_events_json(ctx: BiContext) -> None:
-    """Create ``<dataset_home>/events.json`` from the packaged sample if missing.
+    """Ensure ``<dataset_home>/events.json`` exists and has every default field.
 
-    An existing ``events.json`` is never modified, as it may describe other
-    events files of the dataset. Honours ``ctx.dry_run``: when set, reports
-    what would be created and writes nothing.
+    The default is the packaged sample, see :func:`_load_default_events_json`.
+    Missing fields are added to an existing file, see
+    :func:`_do_inject_bids_json`.
 
-    :param ctx: Processing context; uses ``ctx.dataset_home``, ``ctx.dry_run``
-        and ``ctx.out_func``.
+    :param ctx: Processing context.
     :type ctx: BiContext
     """
-    events_json_path = os.path.join(ctx.dataset_home, "events.json")
-    if os.path.lexists(events_json_path):
-        logger.debug(f"{events_json_path} already exists, left untouched")
-        return
-
-    if ctx.dry_run:
-        msg = f"Would create {events_json_path}"
-    else:
-        with open(events_json_path, "w") as f:
-            json.dump(_load_default_events_json(), f, indent=2)
-            f.write("\n")
-        msg = f"Created {events_json_path}"
-    logger.info(msg)
-    if ctx.out_func:
-        ctx.out_func(f"[DRY-RUN] {msg}" if ctx.dry_run else msg)
+    _do_inject_bids_json(ctx, "events.json", _load_default_events_json())
 
 
 def _do_inject_all(ctx: BiContext, paths: List[str]):

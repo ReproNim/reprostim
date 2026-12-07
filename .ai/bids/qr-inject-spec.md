@@ -67,10 +67,11 @@ the issue is a **proposal** and is listed in [Open Questions / TODOs](#open-ques
 not by this tool.
 
 - **`events.json`:** `<dataset>/events.json` is created from the packaged sample
-  `assets/bids/events.json` when it does not exist (also in `--dry-run`, as a report only). An
-  existing file is never modified, as it may describe the task events of the dataset. Note that a
-  top-level `events.json` is inherited by every `_events.tsv` of the dataset, unless a file closer
-  to the data redefines the same key. No HED tags yet.
+  `assets/bids/events.json` when it does not exist, like `scans.json`. When it exists, only the
+  top-level fields it lacks are appended; existing fields are never changed (also in `--dry-run`,
+  as a report only). Note that a dataset-level `events.json` is inherited by every `_events.tsv`
+  of the dataset, and that an existing `trial_type` entry (e.g. of task events) is kept as is, so
+  it will not describe the `qr` level. No HED tags yet.
 
 Not implemented: HED tags, `parse` fallback, date anonymization. The events are written
 next to the media file only (`--layout nearby`).
