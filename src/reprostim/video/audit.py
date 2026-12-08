@@ -14,6 +14,7 @@ import fnmatch
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -49,6 +50,9 @@ logger.debug(f"name={__name__}")
 
 
 # Precalculated globals
+
+# "YYYY.MM.DD-..." prefix of a ReproStim video file name
+_VIDEO_DATE_RE = re.compile(r"^(\d{4})\.(\d{2})\.\d{2}-")
 
 # User@Host string
 # UPDATED_BY = f"{getpass.getuser()}@{socket.gethostname()}"
@@ -182,6 +186,9 @@ class VaContext(BaseModel):
     """
     path_mask: Optional[str] = None
     """Optional path mask to filter video files based on their paths.
+    """
+    path_tsv: Optional[str] = None
+    """Optional path to the ``videos.tsv`` file.
     """
     qr_data_dir: Optional[str] = "derivatives/qr"
     """Directory to store qr-parse output data in JSON format.
@@ -539,6 +546,47 @@ def _set_updated(ctx: VaContext, vr: VaRecord, field: str = "updated_on"):
     ctx.updated_paths.add(vr.path)
     setattr(vr, field, format_tts(time()))
     # vr.updated_by = UPDATED_BY
+
+
+def _build_qrinfo_path(ctx: VaContext, video_path: str) -> str:
+    """Build the ``.qrinfo.jsonl`` path of a video from a context.
+
+    The filesystem is not accessed. The location is
+    ``<videos.tsv dir>/<qr_data_dir>/<YYYY>/<MM>/<video name>.qrinfo.jsonl``.
+
+    :param ctx: Context providing ``path_tsv`` and ``qr_data_dir``. Without
+        ``path_tsv`` the result is relative to the current directory.
+    :param video_path: Video file path.
+    :returns: Path of the file, which may not exist.
+    """
+    name = os.path.basename(video_path)
+    m = _VIDEO_DATE_RE.match(name)
+    date_dirs = m.groups() if m else ()
+    return os.path.join(
+        os.path.dirname(ctx.path_tsv or ""),
+        ctx.qr_data_dir,
+        *date_dirs,
+        f"{name}.qrinfo.jsonl",
+    )
+
+
+def build_qrinfo_path(
+    videos_tsv: str, video_path: str, qr_data_dir: Optional[str] = None
+) -> str:
+    """Build the ``.qrinfo.jsonl`` path of a source video.
+
+    The filesystem is not accessed, see :func:`_build_qrinfo_path`.
+
+    :param videos_tsv: Path to ``videos.tsv``.
+    :param video_path: Source video path (``reprostim_path`` column).
+    :param qr_data_dir: QR data directory relative to the directory of
+        *videos_tsv*. Defaults to :attr:`VaContext.qr_data_dir`.
+    :returns: Path of the file, which may not exist.
+    """
+    ctx = VaContext(path_tsv=videos_tsv)
+    if qr_data_dir is not None:
+        ctx.qr_data_dir = qr_data_dir
+    return _build_qrinfo_path(ctx, video_path)
 
 
 # build dated path for output files with structure base_dir/<YYYY>/<MM>/filename.<ext>
@@ -1248,6 +1296,7 @@ def get_file_video_audit(
         max_counter=1,
         mode=VaMode.INCREMENTAL,
         path_mask=None,
+        path_tsv=path_tsv,
         recursive=False,
         source={VaSource.INTERNAL},
     )
@@ -1273,6 +1322,21 @@ def _parse_rec_datetime(date_str: str, time_str: str) -> Optional[datetime]:
         return datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S.%f")
     except ValueError:
         return None
+
+
+def get_va_isotime_start(va: VaRecord) -> Optional[str]:
+    """Return the start time of a recording as an isotime string.
+
+    Isotime carries no timezone: it is the local time of the host which
+    recorded the video. No conversion is applied.
+
+    :param va: Video-audit record.
+    :type va: VaRecord
+    :returns: ISO 8601 string without UTC offset, or ``None`` if unknown.
+    :rtype: Optional[str]
+    """
+    start = _parse_rec_datetime(va.start_date, va.start_time)
+    return start.isoformat() if start else None
 
 
 def find_video_audit_by_timerange(
@@ -1460,6 +1524,7 @@ def do_main(
             else VaContext.model_fields["nosignal_opts"].default
         ),
         path_mask=path_mask,
+        path_tsv=path_tsv,
         qr_opts=(
             shlex.split(qr_opts)
             if qr_opts is not None

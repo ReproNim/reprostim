@@ -215,7 +215,7 @@ def test_ffprobe_calls_get_audio_video_info_and_maps():
         return_value=(audio, video),
     ) as mock_probe:
         data = bids_properties_from_ffprobe("fake.mkv")
-    mock_probe.assert_called_once_with("fake.mkv")
+    mock_probe.assert_called_once_with("fake.mkv", count_frames=False)
     assert data == bids_properties_from_audio_video_info(audio, video)
 
 

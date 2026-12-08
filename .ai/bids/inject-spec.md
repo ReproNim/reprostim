@@ -117,11 +117,11 @@ the issue.
 
 Every `ScanRecord` carries a `kind: ScanRecordKind` field. Unlike a pydantic computed
 property, `kind` is a **plain stored field computed once, explicitly, at the point a
-`ScanRecord` is built** — via `_calc_scan_record_kind(filename)` — rather than re-derived
+`ScanRecord` is built** — via `calc_scan_record_kind(filename)` — rather than re-derived
 automatically every time `filename` is read. There are exactly two production call sites that
 must compute it explicitly:
 
-1. `_parse_scans_model` — for every row read from an existing `_scans.tsv` file.
+1. `parse_scans_model` — for every row read from an existing `_scans.tsv` file.
 2. `_call_split_video` — for the dedicated media `ScanRecord` it builds on a successful
    injection (see Insert-or-update below).
 
@@ -149,8 +149,8 @@ Two convenience properties group these for the checks that matter downstream:
   error. They are only touched via the insert-or-update mechanism below, driven by the
   acquisition row they correspond to.
 - **Important:** `_call_split_video` must set `kind` explicitly on the media `ScanRecord` it
-  returns, even though nothing appears to read it immediately — `_upsert_media_row` appends it
-  onto `scans.records` while `_do_inject_scans`'s `for sr in scans.records:` loop is still
+  returns, even though nothing appears to read it immediately — `upsert_media_row` appends it
+  onto `scans.records` while `_do_inject_reprostim_scans`'s `for sr in scans.records:` loop is still
   running, and Python's list iterator *does* visit items appended during iteration. Without an
   explicit `kind`, the appended record would default to `UNKNOWN`, fail the
   `kind.is_reprostim_media` check on its later revisit, and fall into the unconditional
@@ -163,7 +163,7 @@ Two convenience properties group these for the checks that matter downstream:
 the extension of `sr.filename` with `.json` according to `sr.kind`: `.nii.gz` → `.json` for
 `NIFTI_GZ`, `.nii` → `.json` for `NIFTI`, and `.mkv` → `.json` for any `REPROSTIM_*` kind (the
 same convention as Output B's sidecar next to the injected media file). Returns `None` (with a
-warning) for `UNKNOWN`. `_parse_scan_metadata` calls this to locate an acquisition row's
+warning) for `UNKNOWN`. `parse_scan_metadata` calls this to locate an acquisition row's
 `*_bold.json` (etc.); the same helper works unchanged if something later needs to read a
 ReproStim media row's own sidecar JSON by its `kind` rather than duplicating the extension logic.
 
@@ -201,10 +201,13 @@ migration step:
 |-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `filename`  | Relative path of the injected media file (Output A), using the same session-relative convention as other `filename` values in the file (e.g. `func/..._recording-reprostim_audiovideo.mkv`). Only well-defined for `--layout nearby` — see Open Questions. |
 | `acq_time`  | The acquisition's own `acq_time` string (as read from the file, *before* `--time-offset`/timezone normalization) minus `reprostim_buffer_before` seconds — i.e. the actual wall-clock start of the sliced clip. Always formatted with microsecond precision (`isoformat(timespec="microseconds")`), regardless of the source string's own precision, so every reprostim media row's `acq_time` has a consistent format. |
-| `duration`  | `SplitResult.buffer_duration` — total wall-clock duration of the injected clip in seconds, **including** `reprostim_buffer_before`/`reprostim_buffer_after` (issue #281). |
+| `duration`  | `n/a` — the clip length is in `video_duration` (supersedes issue #281 for media rows). |
+| `video_duration` | `SplitResult.buffer_duration` — duration of the injected clip in seconds, **including** both buffers. |
+| `video_framecount` | Frames of the injected clip, counted exactly with `bids_properties_from_ffprobe(..., count_frames=True)` (`ffprobe -count_frames`), also in `--metadata-only`; `n/a` when it cannot be determined. |
+| `reprostim_isotime_start` | `start_date` + `start_time` of the source video in `videos.tsv`. |
 | `operator`  | `reprostim:{__version__}` (the installed `reprostim` package version that performed the slicing), written **only if an `operator` column already exists** in the file. `bids-inject` never introduces a new column that wasn't already present. |
 | other extra columns (e.g. `randstr`) | `n/a` — not applicable to a media row.                                                                                                                  |
-| `reprostim_*` (4 cols) | Real values from `SplitResult`, as in the table above.                                                                                                        |
+| `reprostim_*` (other 4 cols) | Real values from `SplitResult`, as in the table above.                                                                                                        |
 
 #### Insert-or-update (idempotency) and sort order
 
@@ -220,7 +223,7 @@ migration step:
   order). This keeps media rows interleaved with their related acquisitions in acquisition
   order, per the issue's "sort by `acq_time`" requirement.
 - Sorting and insertion both happen in-memory on the `ScansModel`; the file itself is still
-  rewritten exactly once per `_do_inject_scans` call, same as today.
+  rewritten exactly once per `_do_inject_reprostim_scans` call, same as today.
 - Skipped in `--dry-run` mode, same as the rest of Output D.
 
 **Example extended `_scans.tsv`** (from issue #276, reformatted):
@@ -231,8 +234,8 @@ func/sub-qa_ses-20250811_acq-faX10_bold.nii.gz                         2025-08-1
 ```
 
 > Since issue #281, the saved file also always has a `duration` column right after
-> `acq_time` (see "_scans.tsv Integration" below). It holds the clip length on media rows,
-> and on acquisition rows it keeps any existing value (`n/a` when there was none).
+> `acq_time` (see "_scans.tsv Integration" below). It is `n/a` on media rows
+> (see `video_duration`), and on acquisition rows it keeps any existing value (`n/a` when there was none).
 
 > **Future (QR-based improvement):** When QR codes are embedded in the source video and
 > have already been parsed (stored in `videos.tsv` or alongside the video as JSONL), the
@@ -547,7 +550,7 @@ For each acquisition `_call_split_video` would normally handle:
      to get a `SplitResult` computed the same way a real run would (buffer/offset math from
      `videos.tsv`-sourced `SplitData`, full `--buffer-policy` validation), but without touching
      ffmpeg or the filesystem. Build the dedicated media `ScanRecord` from it exactly as the real
-     path does, and `_upsert_media_row` into `_scans.tsv` as today (update in place, or insert if
+     path does, and `upsert_media_row` into `_scans.tsv` as today (update in place, or insert if
      this is the first time the row is being backfilled for an already-real file).
 
 The existence check applies **only** to the ReproStim media file — the one `split-video`/
@@ -665,7 +668,7 @@ skipping lock acquisition entirely (dirty-read mode).
 - `find_video_audit_by_timerange` and `_get_tsv_records` gain a `use_lock: bool = True`
   parameter; when `False`, `_get_tsv_records` calls `_load_tsv` directly, bypassing the
   `FileLock` context manager.
-- The call chain: `do_main` → `BiContext.lock` → `_do_inject_scans` →
+- The call chain: `do_main` → `BiContext.lock` → `_do_inject_reprostim_scans` →
   `find_video_audit_by_timerange(use_lock=ctx.lock)` → `_get_tsv_records(use_lock=use_lock)`.
 
 ---
@@ -761,7 +764,7 @@ correction is applied **after** timezone normalization, directly to `t_bids_utc`
 
 ### Datetime Conversion API
 
-The timezone conversion logic lives in `src/reprostim/qr/tz_utils.py` and is exposed as a
+The timezone conversion logic lives in `src/reprostim/bids/dt.py` and is exposed as a
 small set of pure functions. Every function accepts and returns **naive datetimes** (no
 `tzinfo`), with the timezone conveyed as an explicit `tzinfo` argument.
 
@@ -943,7 +946,7 @@ All other keys are stored verbatim in `extra`.
 
 ## Duration Computation
 
-Priority order for determining scan duration (`_calc_scan_duration_sec`):
+Priority order for determining scan duration (`calc_scan_duration_sec`):
 
 1. `duration` column from `_scans.tsv` (seconds) when present and not empty/`n/a` —
    the value from the scans file itself always wins over values computed from the sidecar
@@ -999,18 +1002,18 @@ The columns used by `bids-inject`:
 
 Other columns (`operator`, `randstr`, etc.) are ignored on read.
 
-After processing all scan records, `bids-inject` calls `_save_scans_model` to rewrite the
+After processing all scan records, `bids-inject` calls `save_scans_model` to rewrite the
 `_scans.tsv` file with `reprostim_*` annotation columns appended (see Output D above), and
 with a dedicated row inserted/updated per successful injection, sorted by `acq_time`.
-Write-back is skipped in `--dry-run` mode.  The basic columns are listed in the `_BASIC_COLS`
+Write-back is skipped in `--dry-run` mode.  The basic columns are listed in the `BASIC_COLS`
 constant (`filename`, `acq_time`, `duration`), which both parsing and saving use.
-`_save_scans_model` writes the `_BASIC_COLS` first, then the existing `ScanRecord.extra` keys
-(in their original column order), then any `_REPROSTIM_COLS` not already present.
+`save_scans_model` writes the `BASIC_COLS` first, then the existing `ScanRecord.extra` keys
+(in their original column order), then any `REPROSTIM_COLS` not already present.
 It uses `csv.DictWriter` with `extrasaction="ignore"` and Unix line endings (`\n`).
 The `duration` column is therefore always written, `n/a` where the value is unknown.
 
-**Skip unchanged writes:** `_parse_scans_model` keeps the raw file content in
-`ScansModel.orig_content` (`repr=False`). `_save_scans_model` builds the new content in
+**Skip unchanged writes:** `parse_scans_model` keeps the raw file content in
+`ScansModel.orig_content` (`repr=False`). `save_scans_model` builds the new content in
 memory first and compares it with `orig_content`; if they are identical, the file is not
 touched at all. This matters because a rewrite of an annexed `_scans.tsv` replaces its
 git-annex symlink with a regular file. After each actual write, `orig_content` is set to the
@@ -1046,10 +1049,12 @@ Columns used by `bids-inject`:
 | File                                     | Purpose                                                     |
 |------------------------------------------|-------------------------------------------------------------|
 | `src/reprostim/cli/cmd_bids_inject.py`   | Click command definition (`bids-inject`)                    |
-| `src/reprostim/bids/inject.py`           | Core logic: TSV loading, duration resolution, orchestration |
+| `src/reprostim/bids/inject.py`           | Core logic: video matching, slicing, orchestration          |
+| `src/reprostim/bids/scans.py`            | `_scans.tsv` model, parse/save, duration resolution         |
+| `src/reprostim/bids/dt.py`               | Datetime / timezone conversion helpers (`dt_*`)             |
 
 Registered in `src/reprostim/cli/entrypoint.py` alongside other commands. `inject.py` lives under
-`src/reprostim/bids/` alongside `inject_sidecar.py`/`media.py` (see
+`src/reprostim/bids/` alongside `sidecar_inject.py`/`media.py` (see
 [media-spec.md](media-spec.md)) — moved there from `qr/` as part of the ongoing package
 reorganization.
 
@@ -1062,7 +1067,7 @@ When a BIDS dataset is managed by DataLad/git-annex, text sidecar files
 plain git-tracked content.  `bids-inject` supports reading these files
 without a local fetch via the optional `datalad-fuse` package.
 
-### `DATALAD_FUSE_AVAILABLE` (module-level bool)
+### `DATALAD_FUSE_AVAILABLE` (module-level bool in `bids/scans.py`)
 
 Set once at import time:
 
@@ -1077,10 +1082,10 @@ except ImportError:
 
 A `logger.debug` message is emitted immediately to indicate availability.
 
-### `_open_dataset_file(path, encoding, newline)` (context manager)
+### `open_dataset_file(path, encoding, newline)` (context manager)
 
 A read-only context manager used wherever `bids-inject` opens a text file
-for reading (`_parse_scans_model` for the TSV, `_parse_scan_metadata` for the
+for reading (`parse_scans_model` for the TSV, `parse_scan_metadata` for the
 JSON sidecar).
 
 **Behaviour:**
@@ -1098,7 +1103,7 @@ risk double-yielding.  Setup errors are caught before the `yield`; once the
 file object is yielded, any exception from the caller's `with`-block propagates
 normally.
 
-**Write path:** `_save_scans_model` always rewrites `_scans.tsv` in full on every non-dry-run
+**Write path:** `save_scans_model` always rewrites `_scans.tsv` in full on every non-dry-run
 invocation, so before opening it removes any existing file/symlink first
 (`os.path.lexists(model.path)` → `os.remove(model.path)`), then writes a fresh regular file
 with plain `open()`. This mirrors the `--overwrite force` remedy from the git-annex / DataLad

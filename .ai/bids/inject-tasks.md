@@ -55,15 +55,15 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Parse `_scans.tsv` (`filename` + `acq_time` columns)
 - [x] Parse optional `duration` column as `float` into `ScanRecord.duration`; missing, empty or
       `n/a` → `None` (issue #281)
-- [x] `_BASIC_COLS` constant (`filename`, `acq_time`, `duration`), used by both
-      `_parse_scans_model` (known columns, not stored in `extra`) and `_save_scans_model`
+- [x] `BASIC_COLS` constant (`filename`, `acq_time`, `duration`), used by both
+      `parse_scans_model` (known columns, not stored in `extra`) and `save_scans_model`
       (leading column order)
 - [x] Skip rewriting `_scans.tsv` when content is unchanged: `ScansModel.orig_content`
-      (raw file content, `repr=False`) is kept on parse; `_save_scans_model` builds the new
+      (raw file content, `repr=False`) is kept on parse; `save_scans_model` builds the new
       content in memory, returns early if it equals `orig_content`, and updates
       `orig_content` after each actual write. Leaves unchanged annexed files (symlinks) alone.
 - [x] Apply `--match` regex to filter scan records
-- [x] `_open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `_parse_scans_model` and `_parse_scan_metadata`
+- [x] `open_dataset_file` — read-only context manager that routes through `datalad_fuse.FsspecAdapter` when available; falls back to plain `open()` on `ImportError` or any adapter failure; used by `parse_scans_model` and `parse_scan_metadata`
 - [x] `DATALAD_FUSE_AVAILABLE` — module-level bool set at import time; logged via `logger.debug`
 - [ ] Filter: skip non-functional scans (those not starting with `func/`)
 - [ ] Filter: skip single-volume acquisitions (4th NIfTI dimension < 2)
@@ -89,7 +89,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] `dt_reprostim_to_bids` / `dt_bids_to_reprostim`
 - [x] `dt_tz_label` — UTC offset string for display (e.g. `UTC-05:00`)
 - [x] `dt_parse_dicom_time` / `dt_time_to_sec`
-- [x] Apply timezone conversion in `_calc_scan_start_end_ts`
+- [x] Apply timezone conversion in `calc_scan_start_end_ts`
 
 ### Video matching and injection
 - [x] Match scan window `[acq_time, acq_time + duration]` against video time range
@@ -151,7 +151,7 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       never even invoked (existence check happens first)
 - [x] Present `output_path` → call `split_video_main(..., phantom_mode=True, sidecar_json=None)`,
       build the dedicated media `ScanRecord` from the returned `SplitResult` exactly as the real
-      path does (shared tail code, unchanged), `_upsert_media_row` as today
+      path does (shared tail code, unchanged), `upsert_media_row` as today
 - [x] Fully composes with `--match`, `--dry-run` (own dry-run branch: reports the planned refresh,
       counts as injected, writes nothing), the unconditional acquisition-row `reprostim_*` →
       `n/a` reset, and `_do_inject_scans_json` — none of those needed to change
@@ -193,21 +193,21 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Add `ScansModel` / `ScanRecord` fields for the four annotation columns
 - [x] `ScanRecordKind` enum (`NIFTI_GZ`/`NIFTI`/`REPROSTIM_VIDEO`/`REPROSTIM_AUDIO`/
       `REPROSTIM_AUDIOVIDEO`/`UNKNOWN`) with `is_reprostim_media`/`is_nifti` convenience
-      properties; `_calc_scan_record_kind(filename)` classifier — supersedes the earlier ad
+      properties; `calc_scan_record_kind(filename)` classifier — supersedes the earlier ad
       hoc `_is_media_row(filename)` boolean helper
 - [x] `ScanRecord.kind` is a **plain stored field** (default `ScanRecordKind.UNKNOWN`), not a
       pydantic `computed_field` — computed explicitly, once, at each of the two production
-      construction sites (`_parse_scans_model` for every parsed row; `_call_split_video` for
+      construction sites (`parse_scans_model` for every parsed row; `_call_split_video` for
       the media row it builds), not auto-re-derived from `filename` on every access
 - [x] `_call_split_video` sets `kind` explicitly on the media row it builds — required because
-      `_upsert_media_row` may append it onto `scans.records` while `_do_inject_scans`'s
+      `upsert_media_row` may append it onto `scans.records` while `_do_inject_reprostim_scans`'s
       `for sr in scans.records:` loop is still running (Python's list iterator visits items
       appended mid-iteration); without it the appended row would default to `UNKNOWN`, miss
       the `is_reprostim_media` skip, and have its just-set `reprostim_*` wiped by the
       unconditional acquisition-row reset — covered by
       `test_scans_tsv_media_row_not_reprocessed_as_acquisition`
 - [x] Exclude media rows (`sr.kind.is_reprostim_media`) from the main per-acquisition loop in
-      `_do_inject_scans` (no duration/video-match/split-video attempted on them)
+      `_do_inject_reprostim_scans` (no duration/video-match/split-video attempted on them)
 - [x] Force every **acquisition** row's `reprostim_path`/`reprostim_offset`/
       `reprostim_buffer_before`/`reprostim_buffer_after` to `n/a` unconditionally on every
       save — regardless of `--match`, regardless of matched/skipped/errored outcome, and
@@ -225,8 +225,8 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
       the whole row
 - [x] Upsert by `filename`: update the existing media row in place if one is found in the
       model, else append a new `ScanRecord` (handles re-runs without duplicating rows)
-- [x] Sort `ScansModel.records` by parsed `acq_time` ascending (stable) before `_save_scans_model`
-      writes the file — runs once per `_do_inject_scans` call, after all rows are processed
+- [x] Sort `ScansModel.records` by parsed `acq_time` ascending (stable) before `save_scans_model`
+      writes the file — runs once per `_do_inject_reprostim_scans` call, after all rows are processed
 - [x] Preserve all existing columns; append new ones to the right
 - [x] Skip write-back in `--dry-run` mode
 - [x] `reprostim_path` stored relative to `videos.tsv` location (consistent with `videos.tsv` path convention)
@@ -276,7 +276,9 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 
 ## Tests and Code Coverage
 
-Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audiocodes.py` pattern).
+Test file locations (mirroring the modules under `src/reprostim/bids/`):
+`tests/bids/test_inject.py`, `tests/bids/test_scans.py`, `tests/bids/test_dt.py`, with shared
+helpers in `tests/bids/helpers.py`; CLI tests in `tests/cli/test_cmd_bids_inject.py`.
 
 ### Datetime / Timezone API (`dt_` functions)
 
@@ -313,45 +315,45 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `_calc_media_suffix` — audio only → `_audio`
 - [x] `_calc_media_suffix` — both → `_audiovideo`
 - [x] `_calc_media_suffix` — neither → `None`
-- [x] `_calc_scan_record_kind` — `.nii.gz`/`.nii`/`_recording-reprostim_video.mkv`/
+- [x] `calc_scan_record_kind` — `.nii.gz`/`.nii`/`_recording-reprostim_video.mkv`/
       `_recording-reprostim_audio.mkv`/`_recording-reprostim_audiovideo.mkv`/other → correct
       `ScanRecordKind`
 - [x] `ScanRecordKind.is_reprostim_media` / `.is_nifti` — correct for all six values
 - [x] `ScanRecord.kind` — plain field defaulting to `ScanRecordKind.UNKNOWN` when not passed to
       the constructor (not auto-derived from `filename`); explicit `kind=...` is honored
-- [x] `_parse_scans_model` — computes `kind` correctly for each parsed row via
-      `_calc_scan_record_kind(row["filename"])`
+- [x] `parse_scans_model` — computes `kind` correctly for each parsed row via
+      `calc_scan_record_kind(row["filename"])`
 - [x] `_calc_sidecar_json(sr: ScanRecord)` — derives the JSON sidecar filename from `sr.kind`:
       `.nii.gz`/`.nii` → `.json` for `NIFTI_GZ`/`NIFTI` (existing logic, now `kind`-dispatched
       instead of re-checking the filename suffix); `.mkv` → `.json` for any `REPROSTIM_*` kind
       (mirrors the NIfTI logic for dedicated media rows); `None` (+ warning) for `UNKNOWN`.
-      `_parse_scan_metadata` now delegates to it instead of inlining the extension-stripping
+      `parse_scan_metadata` now delegates to it instead of inlining the extension-stripping
 - [x] `ScanMetadata.TaskName` — defaults to `None`
 - [x] `ScanMetadata.TaskName` — stores task name string when set
-- [x] `_parse_scan_metadata` — reads `TaskName` from JSON sidecar when present
-- [x] `_parse_scan_metadata` — `TaskName` is `None` when key absent from sidecar
-- [x] `_parse_scan_metadata` — `TaskName` is NOT stored in `extra` (it is a known key)
-- [x] `_calc_scan_duration_sec` — Priority 1: `FrameAcquisitionDuration` (ms → sec)
-- [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` array (2+ elements)
-- [x] `_calc_scan_duration_sec` — Priority 2: `AcquisitionTime` with single element → falls through
-- [x] `_calc_scan_duration_sec` — Priority 3: `RepetitionTime × NumberOfVolumes`
-- [x] `_calc_scan_duration_sec` — no metadata → `None`
-- [x] `_calc_scan_start_end_ts` — basic: `acq_time` + `duration_sec` → correct `(start, end)`
-- [x] `_calc_scan_start_end_ts` — `time_offset` applied correctly
-- [x] `_calc_scan_start_end_ts` — timezone conversion: BIDS UTC → ReproStim Eastern shifts time
-- [x] `_calc_scan_start_end_ts` — `duration_sec = None` → returns `None`
+- [x] `parse_scan_metadata` — reads `TaskName` from JSON sidecar when present
+- [x] `parse_scan_metadata` — `TaskName` is `None` when key absent from sidecar
+- [x] `parse_scan_metadata` — `TaskName` is NOT stored in `extra` (it is a known key)
+- [x] `calc_scan_duration_sec` — Priority 1: `FrameAcquisitionDuration` (ms → sec)
+- [x] `calc_scan_duration_sec` — Priority 2: `AcquisitionTime` array (2+ elements)
+- [x] `calc_scan_duration_sec` — Priority 2: `AcquisitionTime` with single element → falls through
+- [x] `calc_scan_duration_sec` — Priority 3: `RepetitionTime × NumberOfVolumes`
+- [x] `calc_scan_duration_sec` — no metadata → `None`
+- [x] `calc_scan_start_end_ts` — basic: `acq_time` + `duration_sec` → correct `(start, end)`
+- [x] `calc_scan_start_end_ts` — `time_offset` applied correctly
+- [x] `calc_scan_start_end_ts` — timezone conversion: BIDS UTC → ReproStim Eastern shifts time
+- [x] `calc_scan_start_end_ts` — `duration_sec = None` → returns `None`
 - [x] `_find_bids_root` — `dataset_description.json` found by walking up
 - [x] `_find_bids_root` — fallback: parent of first `sub-` path component
-- [x] `_is_scans_file` — `*_scans.tsv` existing file → `True`
-- [x] `_is_scans_file` — directory or non-matching name → `False`
+- [x] `is_scans_file` — `*_scans.tsv` existing file → `True`
+- [x] `is_scans_file` — directory or non-matching name → `False`
 - [x] `DATALAD_FUSE_AVAILABLE` — is a `bool` set at module import time
-- [x] `_open_dataset_file` — plain fallback reads content correctly
-- [x] `_open_dataset_file` — adapter path reads content via mocked `FsspecAdapter`
-- [x] `_open_dataset_file` — `FsspecAdapter()` setup failure falls back to plain `open()`
-- [x] `_open_dataset_file` — `adapter.open()` failure falls back to plain `open()`
-- [x] `_open_dataset_file` — caller exception propagates (not swallowed) on plain path
-- [x] `_open_dataset_file` — caller exception propagates (not swallowed) on adapter path
-- [x] `_open_dataset_file` — `newline=""` forwarded correctly (CR+LF not translated)
+- [x] `open_dataset_file` — plain fallback reads content correctly
+- [x] `open_dataset_file` — adapter path reads content via mocked `FsspecAdapter`
+- [x] `open_dataset_file` — `FsspecAdapter()` setup failure falls back to plain `open()`
+- [x] `open_dataset_file` — `adapter.open()` failure falls back to plain `open()`
+- [x] `open_dataset_file` — caller exception propagates (not swallowed) on plain path
+- [x] `open_dataset_file` — caller exception propagates (not swallowed) on adapter path
+- [x] `open_dataset_file` — `newline=""` forwarded correctly (CR+LF not translated)
 
 ### sidecar_metadata propagation
 
@@ -407,36 +409,38 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 
 #### Unit tests (helpers + parse/save APIs)
 - [x] `_parse_bids_float` — valid float string, integer string, `n/a`, `None`, empty string
+- [x] `_parse_bids_int` — valid integer strings, `n/a`, `None`, empty string, non-integer raises
+- [x] `_get_mode_cols` — columns per mode (enum or string), unknown mode raises, no overlap
 - [x] `_parse_bids_str` — valid string, `n/a`, `None`, empty string
 - [x] `_format_bids_str` — `None` → `"n/a"`, float, string passthrough, zero
-- [x] `_REPROSTIM_COLS` — constant exported and used in both parse and save
-- [x] `_parse_scans_model` — `reprostim_*` columns absent → fields default to `None`
-- [x] `_parse_scans_model` — `reprostim_*` columns present → fields populated correctly
-- [x] `_parse_scans_model` — `n/a` values → fields parse to `None`
-- [x] `_parse_scans_model` — `reprostim_*` columns NOT stored in `extra`
-- [x] `_save_scans_model` — appends `reprostim_*` columns after existing columns
-- [x] `_save_scans_model` — `None` values written as `"n/a"`
-- [x] `_save_scans_model` — existing extra columns preserved
-- [x] `_save_scans_model` — `reprostim_*` columns appear in `_REPROSTIM_COLS` order
-- [x] `_parse_scans_model` — `duration` parsed as `float`
+- [x] `REPROSTIM_COLS` — constant exported and used in both parse and save
+- [x] `parse_scans_model` — `reprostim_*` columns absent → fields default to `None`
+- [x] `parse_scans_model` — `reprostim_*` columns present → fields populated correctly
+- [x] `parse_scans_model` — `n/a` values → fields parse to `None`
+- [x] `parse_scans_model` — `reprostim_*` columns NOT stored in `extra`
+- [x] `save_scans_model` — appends `reprostim_*` columns after existing columns
+- [x] `save_scans_model` — `None` values written as `"n/a"`
+- [x] `save_scans_model` — existing extra columns preserved
+- [x] `save_scans_model` — `reprostim_*` columns appear in `REPROSTIM_COLS` order
+- [x] `parse_scans_model` — `duration` parsed as `float`
       (`test_parse_scans_model_duration_parsed_as_float`)
-- [x] `_calc_scan_duration_sec` — `duration` column used without sidecar metadata, and takes
+- [x] `calc_scan_duration_sec` — `duration` column used without sidecar metadata, and takes
       priority over sidecar metadata
       (`test_calc_scan_duration_sec_no_metadata_uses_duration_column`,
       `test_calc_scan_duration_sec_falls_back_to_duration_column`)
-- [x] `_parse_scans_model` — raw file content stored in `orig_content`
+- [x] `parse_scans_model` — raw file content stored in `orig_content`
       (`test_parse_scans_model_stores_orig_content`)
-- [x] `_save_scans_model` — unchanged content → no write, annex symlink stays a symlink
+- [x] `save_scans_model` — unchanged content → no write, annex symlink stays a symlink
       (`test_save_scans_model_unchanged_content_skips_write`)
-- [x] `_save_scans_model` — `orig_content` updated after write; saving the same model twice
+- [x] `save_scans_model` — `orig_content` updated after write; saving the same model twice
       opens the file only once (`test_save_scans_model_second_save_skipped`)
-- [x] `_save_scans_model` — changed record after load → file written
+- [x] `save_scans_model` — changed record after load → file written
       (`test_save_scans_model_changed_record_is_written`)
-- [x] `_save_scans_model` — model built without `orig_content` → always written
+- [x] `save_scans_model` — model built without `orig_content` → always written
       (`test_save_scans_model_without_orig_content_always_writes`)
 - [ ] Integration: media row `duration` equals `SplitResult.buffer_duration` after injection
 
-#### Integration tests (end-to-end via `_do_inject_scans` / `_call_split_video`)
+#### Integration tests (end-to-end via `_do_inject_reprostim_scans` / `_call_split_video`)
 
 - [x] Successful injection → a new media row is appended with correct `filename`, `acq_time`
       (acq_time − buffer_before), `operator` (`reprostim:{__version__}`, only if `operator`
@@ -529,7 +533,7 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 - [x] `--metadata-only --dry-run` → no `_scans.tsv` write, same as plain `--dry-run`
       (`test_metadata_only_dry_run_does_not_modify_file`)
 - [x] `--metadata-only` + `--match` excluding a scan → unaffected; not a dedicated test since
-      `--match` filtering happens in `_do_inject_scans` before `_call_split_video` is ever
+      `--match` filtering happens in `_do_inject_reprostim_scans` before `_call_split_video` is ever
       reached, unrelated to `ctx.metadata_only`
 - [x] `bids_properties_from_ffprobe` NOT called when `--metadata-only` is set
       (`test_metadata_only_skips_ffprobe_call`)
@@ -558,7 +562,7 @@ Test file location: `tests/bids/test_inject.py` (mirrors `tests/audio/test_audio
 
 | Module | Target | Current |
 |---|---|---|
-| `bids/inject.py` — `dt_` API functions | 100% | **100%** ✓ |
+| `bids/dt.py` — `dt_` API functions | 100% | **100%** ✓ |
 | `bids/inject.py` — internal helpers | ≥ 90% | 0% (pending) |
 | `bids/inject.py` — overall | ≥ 80% | 34% (pending) |
 | `cli/cmd_bids_inject.py` | ≥ 80% | 0% (pending) |

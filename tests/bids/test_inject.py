@@ -5,65 +5,48 @@
 """Tests for the Datetime / Timezone public API in reprostim.bids.inject."""
 
 import csv
-import io
 import json
-import re
-import shutil
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
-from click.testing import CliRunner
 
 from reprostim.__about__ import __version__
+from reprostim.bids.dt import dt_parse_bids
 from reprostim.bids.inject import (
-    _REPROSTIM_COLS,
-    DATALAD_FUSE_AVAILABLE,
     BiContext,
     MediaSuffix,
-    ScanMetadata,
-    ScanRecord,
-    ScanRecordKind,
-    ScansModel,
     _calc_bids_output_stem,
     _calc_media_acq_time,
     _calc_media_suffix,
-    _calc_scan_duration_sec,
-    _calc_scan_record_kind,
-    _calc_scan_start_end_ts,
-    _calc_sidecar_json,
+    _calc_qr_events_path,
     _do_inject_scans_json,
     _find_bids_root,
-    _format_bids_str,
-    _is_scans_file,
     _load_default_scans_json,
-    _open_dataset_file,
-    _parse_bids_float,
-    _parse_bids_str,
-    _parse_scan_metadata,
-    _parse_scans_model,
-    _save_scans_model,
-    _upsert_media_row,
     do_main,
-    dt_bids_to_reprostim,
-    dt_bids_to_utc,
-    dt_convert,
-    dt_parse_bids,
-    dt_parse_dicom_time,
-    dt_reprostim_to_bids,
-    dt_reprostim_to_utc,
-    dt_resolve_tz,
-    dt_time_to_sec,
-    dt_tz_label,
-    dt_utc_to_bids,
-    dt_utc_to_reprostim,
 )
-from reprostim.cli.cmd_bids_inject import bids_inject
+from reprostim.bids.scans import (
+    BASIC_COLS,
+    QR_COLS,
+    REPROSTIM_COLS,
+    InjectMode,
+    ScanRecord,
+    parse_scans_model,
+    save_scans_model,
+)
 from reprostim.video.media_info import AudioInfo, VideoInfo
 from reprostim.video.split import SplitResult
+from tests.bids.helpers import (
+    _SCANS_TSV,
+    _VA_V1,
+    _VA_V2,
+    _VA_V3,
+    _copy_bids_fixture,
+    _write_videos_tsv,
+)
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -79,324 +62,76 @@ _SUMMER_NAIVE = datetime(2025, 8, 14, 15, 6, 9, 742500)  # 2025-08-14 (DST)
 
 
 # ===========================================================================
-# dt_resolve_tz
+# _load_default_scans_json
 # ===========================================================================
 
 
-def test_dt_resolve_tz_local_returns_tzinfo():
-    tz = dt_resolve_tz("local")
-    assert tz is not None
-    # Must be a valid tzinfo: attaching it to a datetime should work
-    aware = datetime.now(tz)
-    assert aware.utcoffset() is not None
+def test_load_default_scans_json_base_and_reprostim_only():
+    """Default scans.json = base + bids-inject columns, without qr_* ones."""
+    default = _load_default_scans_json()
+    assert set(BASIC_COLS) <= set(default)
+    assert set(REPROSTIM_COLS) <= set(default)
+    assert not set(QR_COLS) & set(default)
 
 
-def test_dt_resolve_tz_local_case_insensitive():
-    assert dt_resolve_tz("LOCAL") is not None
-    assert dt_resolve_tz("Local") is not None
+def test_load_default_scans_json_reprostim_mode_explicit():
+    """Explicit REPROSTIM mode matches the default (base + reprostim)."""
+    assert _load_default_scans_json(InjectMode.REPROSTIM) == (
+        _load_default_scans_json()
+    )
 
 
-def test_dt_resolve_tz_utc():
-    tz = dt_resolve_tz("UTC")
-    assert isinstance(tz, ZoneInfo)
-    offset = datetime(2025, 1, 1, tzinfo=tz).utcoffset().total_seconds()
-    assert offset == 0.0
+def test_load_default_scans_json_qr_mode():
+    """QR mode = base + bids-qr-inject columns, without reprostim_* ones."""
+    default = _load_default_scans_json(InjectMode.QR)
+    assert set(BASIC_COLS) <= set(default)
+    assert set(QR_COLS) <= set(default)
+    assert not set(REPROSTIM_COLS) & set(default)
 
 
-def test_dt_resolve_tz_iana_new_york():
-    tz = dt_resolve_tz("America/New_York")
-    assert isinstance(tz, ZoneInfo)
-
-
-def test_dt_resolve_tz_iana_berlin():
-    tz = dt_resolve_tz("Europe/Berlin")
-    assert isinstance(tz, ZoneInfo)
-
-
-def test_dt_resolve_tz_invalid_raises():
-    with pytest.raises(ZoneInfoNotFoundError):
-        dt_resolve_tz("Invalid/NotAZone")
-
-
-def test_dt_resolve_tz_cached():
-    # lru_cache: same name → identical object
-    tz1 = dt_resolve_tz("America/Chicago")
-    tz2 = dt_resolve_tz("America/Chicago")
-    assert tz1 is tz2
+def test_load_default_scans_json_accepts_str_mode():
+    """Mode may be passed as its string value."""
+    assert _load_default_scans_json("qr") == _load_default_scans_json(InjectMode.QR)
 
 
 # ===========================================================================
-# dt_tz_label
-# ===========================================================================
-
-_UTC_OFFSET_RE = re.compile(r"^UTC[+-]\d{2}:\d{2}$")
-
-
-def test_dt_tz_label_format():
-    label = dt_tz_label("UTC")
-    assert _UTC_OFFSET_RE.match(label), f"Unexpected format: {label!r}"
-
-
-def test_dt_tz_label_utc_is_zero():
-    assert dt_tz_label("UTC") == "UTC+00:00"
-
-
-def test_dt_tz_label_local_format():
-    label = dt_tz_label("local")
-    assert _UTC_OFFSET_RE.match(label), f"Unexpected format: {label!r}"
-
-
-def test_dt_tz_label_known_zone():
-    # America/New_York is either UTC-05:00 or UTC-04:00 depending on DST;
-    # either way the format must be correct.
-    label = dt_tz_label("America/New_York")
-    assert label in ("UTC-05:00", "UTC-04:00"), f"Unexpected offset: {label!r}"
-
-
-# ===========================================================================
-# dt_parse_dicom_time
+# _calc_media_acq_time
 # ===========================================================================
 
 
-def test_dt_parse_dicom_time_full():
-    t = dt_parse_dicom_time("151953.397500")
-    assert t == time(15, 19, 53, 397500)
+def test_calc_media_acq_time_subtracts_buffer_before():
+    result = _calc_media_acq_time("2025-08-14T15:06:09.742500", 5.0)
+    assert result == "2025-08-14T15:06:04.742500"
 
 
-def test_dt_parse_dicom_time_no_fraction():
-    t = dt_parse_dicom_time("151953")
-    assert t == time(15, 19, 53, 0)
-
-
-def test_dt_parse_dicom_time_short_fraction():
-    # 1-digit fraction → padded to 6 digits on the right: "5" → 500000 µs
-    t = dt_parse_dicom_time("120000.5")
-    assert t == time(12, 0, 0, 500000)
-
-
-def test_dt_parse_dicom_time_leap_second_clamped():
-    # SS=60 is clamped to 59
-    t = dt_parse_dicom_time("235960")
-    assert t == time(23, 59, 59, 0)
-
-
-def test_dt_parse_dicom_time_whitespace_stripped():
-    t = dt_parse_dicom_time("  120000  ")
-    assert t == time(12, 0, 0, 0)
-
-
-def test_dt_parse_dicom_time_invalid_raises():
-    with pytest.raises(ValueError):
-        dt_parse_dicom_time("not-a-time")
-
-
-def test_dt_parse_dicom_time_invalid_short_raises():
-    with pytest.raises(ValueError):
-        dt_parse_dicom_time("1234")
+def test_calc_media_acq_time_always_microsecond_precision():
+    result = _calc_media_acq_time("2025-08-14T15:06:09", 5.0)
+    assert result == "2025-08-14T15:06:04.000000"
 
 
 # ===========================================================================
-# dt_time_to_sec
+# _calc_media_suffix
 # ===========================================================================
 
 
-def test_dt_time_to_sec_midnight():
-    assert dt_time_to_sec(time(0, 0, 0)) == 0.0
+def test_calc_media_suffix_video_only():
+    va = SimpleNamespace(video_res_detected="1920x1080", audio_sr="n/a")
+    assert _calc_media_suffix(va) == MediaSuffix.VIDEO
 
 
-def test_dt_time_to_sec_one_hour():
-    assert dt_time_to_sec(time(1, 0, 0)) == 3600.0
+def test_calc_media_suffix_audio_only():
+    va = SimpleNamespace(video_res_detected="n/a", audio_sr="44100")
+    assert _calc_media_suffix(va) == MediaSuffix.AUDIO
 
 
-def test_dt_time_to_sec_known_value():
-    # 15:19:53.397500
-    expected = 15 * 3600 + 19 * 60 + 53 + 397500 / 1_000_000
-    assert dt_time_to_sec(time(15, 19, 53, 397500)) == pytest.approx(expected)
+def test_calc_media_suffix_audiovideo():
+    va = SimpleNamespace(video_res_detected="1920x1080", audio_sr="44100")
+    assert _calc_media_suffix(va) == MediaSuffix.AUDIOVIDEO
 
 
-def test_dt_time_to_sec_microseconds():
-    t = time(0, 0, 0, 1)
-    assert dt_time_to_sec(t) == pytest.approx(1e-6)
-
-
-# ===========================================================================
-# dt_parse_bids
-# ===========================================================================
-
-
-def test_dt_parse_bids_naive():
-    s = "2025-08-14T15:06:09.742500"
-    dt = dt_parse_bids(s)
-    assert dt == datetime(2025, 8, 14, 15, 6, 9, 742500)
-    assert dt.tzinfo is None
-
-
-def test_dt_parse_bids_strips_utc_offset():
-    # String carries +00:00 but result must be naive
-    s = "2025-08-14T20:06:09.742500+00:00"
-    dt = dt_parse_bids(s)
-    assert dt.tzinfo is None
-    assert dt == datetime(2025, 8, 14, 20, 6, 9, 742500)
-
-
-def test_dt_parse_bids_invalid_raises():
-    with pytest.raises(ValueError):
-        dt_parse_bids("not-a-date")
-
-
-# ===========================================================================
-# dt_convert
-# ===========================================================================
-
-
-def test_dt_convert_returns_naive():
-    result = dt_convert(_WINTER_NAIVE, NY, UTC)
-    assert result.tzinfo is None
-
-
-def test_dt_convert_ny_to_utc_winter():
-    # New York in January is UTC-5; 12:00 NY → 17:00 UTC
-    result = dt_convert(_WINTER_NAIVE, NY, UTC)
-    assert result == datetime(2025, 1, 15, 17, 0, 0)
-
-
-def test_dt_convert_utc_to_ny_winter():
-    utc_dt = datetime(2025, 1, 15, 17, 0, 0)
-    result = dt_convert(utc_dt, UTC, NY)
-    assert result == _WINTER_NAIVE
-
-
-def test_dt_convert_roundtrip():
-    result = dt_convert(dt_convert(_WINTER_NAIVE, NY, UTC), UTC, NY)
-    assert result == _WINTER_NAIVE
-
-
-def test_dt_convert_same_timezone_identity():
-    result = dt_convert(_WINTER_NAIVE, UTC, UTC)
-    assert result == _WINTER_NAIVE
-
-
-# ===========================================================================
-# dt_reprostim_to_utc / dt_bids_to_utc
-# ===========================================================================
-
-
-def test_dt_reprostim_to_utc_winter():
-    result = dt_reprostim_to_utc(_WINTER_NAIVE, NY)
-    assert result == datetime(2025, 1, 15, 17, 0, 0)
-    assert result.tzinfo is None
-
-
-def test_dt_reprostim_to_utc_already_utc():
-    utc_dt = datetime(2025, 1, 15, 12, 0, 0)
-    result = dt_reprostim_to_utc(utc_dt, UTC)
-    assert result == utc_dt
-
-
-def test_dt_bids_to_utc_winter():
-    # Same arithmetic as reprostim — independent function but same logic
-    result = dt_bids_to_utc(_WINTER_NAIVE, NY)
-    assert result == datetime(2025, 1, 15, 17, 0, 0)
-    assert result.tzinfo is None
-
-
-def test_dt_bids_to_utc_utc_zone():
-    dt = datetime(2025, 8, 14, 19, 6, 9, 742500)
-    result = dt_bids_to_utc(dt, ZoneInfo("UTC"))
-    assert result == dt
-
-
-# ===========================================================================
-# dt_utc_to_reprostim / dt_utc_to_bids
-# ===========================================================================
-
-
-def test_dt_utc_to_reprostim_winter():
-    utc_dt = datetime(2025, 1, 15, 17, 0, 0)
-    result = dt_utc_to_reprostim(utc_dt, NY)
-    assert result == _WINTER_NAIVE
-    assert result.tzinfo is None
-
-
-def test_dt_utc_to_bids_winter():
-    utc_dt = datetime(2025, 1, 15, 17, 0, 0)
-    result = dt_utc_to_bids(utc_dt, NY)
-    assert result == _WINTER_NAIVE
-    assert result.tzinfo is None
-
-
-def test_dt_utc_to_reprostim_roundtrip():
-    utc = dt_reprostim_to_utc(_SUMMER_NAIVE, NY)
-    result = dt_utc_to_reprostim(utc, NY)
-    assert result == _SUMMER_NAIVE
-
-
-def test_dt_utc_to_bids_roundtrip():
-    utc = dt_bids_to_utc(_SUMMER_NAIVE, NY)
-    result = dt_utc_to_bids(utc, NY)
-    assert result == _SUMMER_NAIVE
-
-
-# ===========================================================================
-# dt_reprostim_to_bids / dt_bids_to_reprostim
-# ===========================================================================
-
-
-def test_dt_reprostim_to_bids_same_tz_identity():
-    result = dt_reprostim_to_bids(_WINTER_NAIVE, NY, NY)
-    assert result == _WINTER_NAIVE
-
-
-def test_dt_reprostim_to_bids_ny_to_utc():
-    # NY winter 12:00 → UTC 17:00 expressed as naive UTC (BIDS stored in UTC)
-    result = dt_reprostim_to_bids(_WINTER_NAIVE, NY, ZoneInfo("UTC"))
-    assert result == datetime(2025, 1, 15, 17, 0, 0)
-    assert result.tzinfo is None
-
-
-def test_dt_reprostim_to_bids_ny_to_berlin_winter():
-    # NY UTC-5 → UTC → Berlin UTC+1: 12:00 NY → 17:00 UTC → 18:00 Berlin
-    result = dt_reprostim_to_bids(_WINTER_NAIVE, NY, BERLIN)
-    assert result == datetime(2025, 1, 15, 18, 0, 0)
-
-
-def test_dt_bids_to_reprostim_same_tz_identity():
-    result = dt_bids_to_reprostim(_WINTER_NAIVE, NY, NY)
-    assert result == _WINTER_NAIVE
-
-
-def test_dt_bids_to_reprostim_utc_to_ny_winter():
-    # BIDS stored as UTC 17:00 → ReproStim NY 12:00
-    utc_bids = datetime(2025, 1, 15, 17, 0, 0)
-    result = dt_bids_to_reprostim(utc_bids, ZoneInfo("UTC"), NY)
-    assert result == _WINTER_NAIVE
-
-
-def test_dt_reprostim_to_bids_roundtrip():
-    converted = dt_reprostim_to_bids(_SUMMER_NAIVE, NY, BERLIN)
-    restored = dt_bids_to_reprostim(converted, BERLIN, NY)
-    assert restored == _SUMMER_NAIVE
-
-
-# ===========================================================================
-# _is_scans_file
-# ===========================================================================
-
-
-def test_is_scans_file_true(tmp_path):
-    f = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    f.write_text("filename\tacq_time\n")
-    assert _is_scans_file(str(f)) is True
-
-
-def test_is_scans_file_directory_false(tmp_path):
-    assert _is_scans_file(str(tmp_path)) is False
-
-
-def test_is_scans_file_non_matching_name_false(tmp_path):
-    f = tmp_path / "something.tsv"
-    f.write_text("")
-    assert _is_scans_file(str(f)) is False
+def test_calc_media_suffix_neither_returns_none():
+    va = SimpleNamespace(video_res_detected="n/a", audio_sr="n/a", name="test.mkv")
+    assert _calc_media_suffix(va) is None
 
 
 # ===========================================================================
@@ -429,558 +164,6 @@ def test_calc_bids_output_stem_nii_not_gz():
 
 
 # ===========================================================================
-# _calc_media_suffix
-# ===========================================================================
-
-
-def test_calc_media_suffix_video_only():
-    va = SimpleNamespace(video_res_detected="1920x1080", audio_sr="n/a")
-    assert _calc_media_suffix(va) == MediaSuffix.VIDEO
-
-
-def test_calc_media_suffix_audio_only():
-    va = SimpleNamespace(video_res_detected="n/a", audio_sr="44100")
-    assert _calc_media_suffix(va) == MediaSuffix.AUDIO
-
-
-def test_calc_media_suffix_audiovideo():
-    va = SimpleNamespace(video_res_detected="1920x1080", audio_sr="44100")
-    assert _calc_media_suffix(va) == MediaSuffix.AUDIOVIDEO
-
-
-def test_calc_media_suffix_neither_returns_none():
-    va = SimpleNamespace(video_res_detected="n/a", audio_sr="n/a", name="test.mkv")
-    assert _calc_media_suffix(va) is None
-
-
-# ===========================================================================
-# ScanRecordKind / _calc_scan_record_kind (issue #276 — row classification)
-# ===========================================================================
-
-
-@pytest.mark.parametrize(
-    "filename,expected",
-    [
-        (
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_video.mkv",
-            ScanRecordKind.REPROSTIM_VIDEO,
-        ),
-        (
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audio.mkv",
-            ScanRecordKind.REPROSTIM_AUDIO,
-        ),
-        (
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audiovideo.mkv",
-            ScanRecordKind.REPROSTIM_AUDIOVIDEO,
-        ),
-        ("func/sub-qa_ses-20250814_acq-faX77_bold.nii.gz", ScanRecordKind.NIFTI_GZ),
-        ("anat/sub-qa_ses-20250814_T1w.nii", ScanRecordKind.NIFTI),
-        (
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_events.tsv",
-            ScanRecordKind.UNKNOWN,
-        ),
-    ],
-)
-def test_calc_scan_record_kind(filename, expected):
-    assert _calc_scan_record_kind(filename) == expected
-
-
-@pytest.mark.parametrize(
-    "kind,expected",
-    [
-        (ScanRecordKind.REPROSTIM_VIDEO, True),
-        (ScanRecordKind.REPROSTIM_AUDIO, True),
-        (ScanRecordKind.REPROSTIM_AUDIOVIDEO, True),
-        (ScanRecordKind.NIFTI_GZ, False),
-        (ScanRecordKind.NIFTI, False),
-        (ScanRecordKind.UNKNOWN, False),
-    ],
-)
-def test_scan_record_kind_is_reprostim_media(kind, expected):
-    assert kind.is_reprostim_media is expected
-
-
-@pytest.mark.parametrize(
-    "kind,expected",
-    [
-        (ScanRecordKind.NIFTI_GZ, True),
-        (ScanRecordKind.NIFTI, True),
-        (ScanRecordKind.REPROSTIM_VIDEO, False),
-        (ScanRecordKind.REPROSTIM_AUDIO, False),
-        (ScanRecordKind.REPROSTIM_AUDIOVIDEO, False),
-        (ScanRecordKind.UNKNOWN, False),
-    ],
-)
-def test_scan_record_kind_is_nifti(kind, expected):
-    assert kind.is_nifti is expected
-
-
-def test_scan_record_kind_defaults_to_unknown_when_not_passed():
-    """kind is a plain stored field, not auto-derived from filename on every
-    construction — callers must compute and pass it explicitly (see
-    _parse_scans_model / _call_split_video), otherwise it defaults to
-    UNKNOWN even for a filename that _calc_scan_record_kind would classify."""
-    rec = ScanRecord(
-        filename="func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audiovideo.mkv",
-        acq_time="2025-08-14T15:06:09.742500",
-    )
-    assert rec.kind == ScanRecordKind.UNKNOWN
-
-
-def test_scan_record_kind_honors_explicit_value():
-    rec = ScanRecord(
-        filename="func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audiovideo.mkv",
-        acq_time="2025-08-14T15:06:09.742500",
-        kind=ScanRecordKind.REPROSTIM_AUDIOVIDEO,
-    )
-    assert rec.kind == ScanRecordKind.REPROSTIM_AUDIOVIDEO
-
-
-def test_parse_scans_model_computes_kind_from_filename(tmp_path):
-    """_parse_scans_model is the authoritative point where kind is computed
-    (via _calc_scan_record_kind) for every row, from its raw filename."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        [
-            "func/sub-qa_ses-20250814_acq-faX77_bold.nii.gz"
-            "\t2025-08-14T15:06:09.742500\tn/a\tabc123",
-            "func/sub-qa_ses-20250814_acq-faX77"
-            "_recording-reprostim_audiovideo.mkv"
-            "\t2025-08-14T15:06:04.742500\treprostim:0.0.0\tn/a",
-        ],
-        "filename\tacq_time\toperator\trandstr",
-    )
-    model = _parse_scans_model(str(tsv))
-    assert model.records[0].kind == ScanRecordKind.NIFTI_GZ
-    assert model.records[1].kind == ScanRecordKind.REPROSTIM_AUDIOVIDEO
-
-
-# ===========================================================================
-# _calc_media_acq_time
-# ===========================================================================
-
-
-def test_calc_media_acq_time_subtracts_buffer_before():
-    result = _calc_media_acq_time("2025-08-14T15:06:09.742500", 5.0)
-    assert result == "2025-08-14T15:06:04.742500"
-
-
-def test_calc_media_acq_time_always_microsecond_precision():
-    result = _calc_media_acq_time("2025-08-14T15:06:09", 5.0)
-    assert result == "2025-08-14T15:06:04.000000"
-
-
-# ===========================================================================
-# _upsert_media_row
-# ===========================================================================
-
-
-def test_upsert_media_row_appends_when_not_found():
-    scans = ScansModel(
-        path="x.tsv",
-        records=[ScanRecord(filename="func/a_bold.nii.gz", acq_time="t")],
-    )
-    media = ScanRecord(filename="func/a_recording-reprostim_video.mkv", acq_time="t2")
-    _upsert_media_row(scans, media)
-    assert len(scans.records) == 2
-    assert scans.records[-1] is media
-
-
-def test_upsert_media_row_updates_in_place_when_found():
-    existing = ScanRecord(
-        filename="func/a_recording-reprostim_video.mkv",
-        acq_time="old",
-        reprostim_path="old.mkv",
-    )
-    scans = ScansModel(
-        path="x.tsv",
-        records=[ScanRecord(filename="func/a_bold.nii.gz", acq_time="t"), existing],
-    )
-    updated = ScanRecord(
-        filename="func/a_recording-reprostim_video.mkv",
-        acq_time="new",
-        reprostim_path="new.mkv",
-    )
-    _upsert_media_row(scans, updated)
-    assert len(scans.records) == 2
-    assert scans.records[1] is updated
-    assert scans.records[1].reprostim_path == "new.mkv"
-
-
-# ===========================================================================
-# _calc_scan_duration_sec
-# ===========================================================================
-
-
-def test_calc_scan_duration_sec_priority1_frame_acquisition():
-    # 500 ms → 0.5 s
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(FrameAcquisitionDuration=500.0),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(0.5)
-
-
-def test_calc_scan_duration_sec_priority2_acquisition_time():
-    # 3 volumes with TR=2 s: times 0, 2, 4 s → duration = (4-0)+2 = 6 s
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(AcquisitionTime=["120000", "120002", "120004"]),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(6.0)
-
-
-def test_calc_scan_duration_sec_priority2_single_element_falls_through():
-    # Single AcquisitionTime element → insufficient for Priority 2; falls to Priority 3
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(
-            AcquisitionTime=["120000"], RepetitionTime=2.0, NumberOfVolumes=10
-        ),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(20.0)
-
-
-def test_calc_scan_duration_sec_priority3_tr_times_volumes():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        metadata=ScanMetadata(RepetitionTime=2.5, NumberOfVolumes=8),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(20.0)
-
-
-def test_calc_scan_duration_sec_no_metadata_returns_none():
-    r = ScanRecord(filename="func/test_bold.nii.gz", acq_time="2025-01-15T12:00:00")
-    assert _calc_scan_duration_sec(r) is None
-
-
-def test_calc_scan_duration_sec_no_metadata_uses_duration_column():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz", acq_time="2025-01-15T12:00:00", duration=12.5
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(12.5)
-
-
-def test_calc_scan_duration_sec_falls_back_to_duration_column():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration=11.0,
-        metadata=ScanMetadata(AcquisitionTime=["120000"]),
-    )
-    assert _calc_scan_duration_sec(r) == pytest.approx(11.0)
-
-
-# ===========================================================================
-# DATALAD_FUSE_AVAILABLE / _open_dataset_file
-# ===========================================================================
-
-
-def test_datalad_fuse_available_is_bool():
-    """DATALAD_FUSE_AVAILABLE must be a plain bool set at import time."""
-    assert isinstance(DATALAD_FUSE_AVAILABLE, bool)
-
-
-def test_open_dataset_file_plain_fallback_reads_content(tmp_path):
-    """With DATALAD_FUSE_AVAILABLE=False, file is read via plain open."""
-    f = tmp_path / "test.tsv"
-    f.write_text("col1\tcol2\nval1\tval2\n", encoding="utf-8")
-
-    with patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", False):
-        with _open_dataset_file(str(f)) as fh:
-            content = fh.read()
-
-    assert content == "col1\tcol2\nval1\tval2\n"
-
-
-def test_open_dataset_file_adapter_reads_content(tmp_path):
-    """When FsspecAdapter is available and succeeds, content is read via it."""
-    raw = b"col1\tcol2\nval1\tval2\n"
-    mock_adapter = MagicMock()
-    mock_adapter.open.return_value = io.BytesIO(raw)
-
-    with (
-        patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", True),
-        patch("reprostim.bids.inject.FsspecAdapter", return_value=mock_adapter),
-    ):
-        with _open_dataset_file(str(tmp_path / "dummy.tsv")) as fh:
-            content = fh.read()
-
-    assert content == "col1\tcol2\nval1\tval2\n"
-    mock_adapter.open.assert_called_once()
-
-
-def test_open_dataset_file_adapter_setup_failure_falls_back(tmp_path):
-    """FsspecAdapter() raising (non-DataLad dataset) falls back to plain open."""
-    f = tmp_path / "test.tsv"
-    f.write_text("fallback\n", encoding="utf-8")
-
-    with (
-        patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", True),
-        patch(
-            "reprostim.bids.inject.FsspecAdapter",
-            side_effect=RuntimeError("not a DataLad dataset"),
-        ),
-    ):
-        with _open_dataset_file(str(f)) as fh:
-            content = fh.read()
-
-    assert content == "fallback\n"
-
-
-def test_open_dataset_file_adapter_open_failure_falls_back(tmp_path):
-    """adapter.open() raising (annex object absent) falls back to plain open."""
-    f = tmp_path / "test.tsv"
-    f.write_text("ok\n", encoding="utf-8")
-
-    mock_adapter = MagicMock()
-    mock_adapter.open.side_effect = FileNotFoundError("annex object not present")
-
-    with (
-        patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", True),
-        patch("reprostim.bids.inject.FsspecAdapter", return_value=mock_adapter),
-    ):
-        with _open_dataset_file(str(f)) as fh:
-            content = fh.read()
-
-    assert content == "ok\n"
-
-
-def test_open_dataset_file_caller_exception_propagates(tmp_path):
-    """Exceptions raised inside the with-block propagate; they are not swallowed."""
-    f = tmp_path / "test.tsv"
-    f.write_text("data\n", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="boom"):
-        with patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", False):
-            with _open_dataset_file(str(f)):
-                raise ValueError("boom")
-
-
-def test_open_dataset_file_caller_exception_propagates_adapter_path(tmp_path):
-    """Caller exceptions propagate even when the adapter path was used."""
-    mock_adapter = MagicMock()
-    mock_adapter.open.return_value = io.BytesIO(b"data\n")
-
-    with pytest.raises(ValueError, match="boom"):
-        with (
-            patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", True),
-            patch("reprostim.bids.inject.FsspecAdapter", return_value=mock_adapter),
-        ):
-            with _open_dataset_file(str(tmp_path / "dummy.tsv")):
-                raise ValueError("boom")
-
-
-def test_open_dataset_file_newline_forwarded(tmp_path):
-    """newline='' is forwarded so CR+LF is not translated (required by csv)."""
-    f = tmp_path / "test.tsv"
-    f.write_bytes(b"col1\tcol2\r\nval1\tval2\r\n")
-
-    with patch("reprostim.bids.inject.DATALAD_FUSE_AVAILABLE", False):
-        with _open_dataset_file(str(f), newline="") as fh:
-            content = fh.read()
-
-    assert "\r\n" in content
-
-
-# ===========================================================================
-# ScanMetadata.TaskName / _load_scan_metadata
-# ===========================================================================
-
-BIDS_FIXTURE = Path(__file__).parent.parent / "data" / "bids"
-_BOLD_JSON = (
-    BIDS_FIXTURE
-    / "sub-qa"
-    / "ses-20250814"
-    / "func"
-    / "sub-qa_ses-20250814_task-rest_acq-p2_bold.json"
-)
-_SCANS_TSV = BIDS_FIXTURE / "sub-qa" / "ses-20250814" / "sub-qa_ses-20250814_scans.tsv"
-
-
-def test_scan_metadata_task_name_defaults_to_none():
-    """ScanMetadata.TaskName is None when not provided."""
-    m = ScanMetadata()
-    assert m.TaskName is None
-
-
-def test_scan_metadata_task_name_set():
-    """ScanMetadata.TaskName stores the task name string."""
-    m = ScanMetadata(TaskName="rest")
-    assert m.TaskName == "rest"
-
-
-# ===========================================================================
-# _calc_sidecar_json
-# ===========================================================================
-
-
-def test_calc_sidecar_json_nifti_gz():
-    sr = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.NIFTI_GZ,
-    )
-    assert _calc_sidecar_json(sr) == "func/sub-qa_ses-20250814_task-rest_bold.json"
-
-
-def test_calc_sidecar_json_nifti_uncompressed():
-    sr = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_bold.nii",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.NIFTI,
-    )
-    assert _calc_sidecar_json(sr) == "func/sub-qa_ses-20250814_task-rest_bold.json"
-
-
-@pytest.mark.parametrize(
-    "kind,filename",
-    [
-        (
-            ScanRecordKind.REPROSTIM_VIDEO,
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_video.mkv",
-        ),
-        (
-            ScanRecordKind.REPROSTIM_AUDIO,
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audio.mkv",
-        ),
-        (
-            ScanRecordKind.REPROSTIM_AUDIOVIDEO,
-            "func/sub-qa_ses-20250814_acq-faX77_recording-reprostim_audiovideo.mkv",
-        ),
-    ],
-)
-def test_calc_sidecar_json_reprostim_media(kind, filename):
-    sr = ScanRecord(filename=filename, acq_time="2025-01-15T12:00:00", kind=kind)
-    assert _calc_sidecar_json(sr) == filename[: -len(".mkv")] + ".json"
-
-
-def test_calc_sidecar_json_unknown_kind_returns_none():
-    sr = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_events.tsv",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.UNKNOWN,
-    )
-    assert _calc_sidecar_json(sr) is None
-
-
-def test_load_scan_metadata_task_name_present(tmp_path):
-    """_load_scan_metadata reads TaskName from JSON sidecar."""
-    scans_tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    scans_tsv.write_text("filename\tacq_time\n")
-    json_sidecar = tmp_path / "func" / "sub-qa_ses-20250814_task-rest_bold.json"
-    json_sidecar.parent.mkdir()
-    json_sidecar.write_text(
-        '{"TaskName": "rest", "RepetitionTime": 2.0, "NumberOfVolumes": 5}'
-    )
-    record = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.NIFTI_GZ,
-    )
-    model = ScansModel(path=str(scans_tsv), records=[record])
-    meta = _parse_scan_metadata(model, record)
-    assert meta is not None
-    assert meta.TaskName == "rest"
-
-
-def test_load_scan_metadata_task_name_absent(tmp_path):
-    """_parse_scan_metadata sets TaskName to None when key absent from sidecar."""
-    scans_tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    scans_tsv.write_text("filename\tacq_time\n")
-    json_sidecar = tmp_path / "func" / "sub-qa_ses-20250814_task-rest_bold.json"
-    json_sidecar.parent.mkdir()
-    json_sidecar.write_text('{"RepetitionTime": 2.0, "NumberOfVolumes": 5}')
-    record = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.NIFTI_GZ,
-    )
-    model = ScansModel(path=str(scans_tsv), records=[record])
-    meta = _parse_scan_metadata(model, record)
-    assert meta is not None
-    assert meta.TaskName is None
-
-
-def test_load_scan_metadata_task_name_not_in_extra(tmp_path):
-    """TaskName is a known key and must not appear in ScanMetadata.extra."""
-    scans_tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    scans_tsv.write_text("filename\tacq_time\n")
-    json_sidecar = tmp_path / "func" / "sub-qa_ses-20250814_task-rest_bold.json"
-    json_sidecar.parent.mkdir()
-    json_sidecar.write_text('{"TaskName": "rest", "RepetitionTime": 2.0}')
-    record = ScanRecord(
-        filename="func/sub-qa_ses-20250814_task-rest_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        kind=ScanRecordKind.NIFTI_GZ,
-    )
-    model = ScansModel(path=str(scans_tsv), records=[record])
-    meta = _parse_scan_metadata(model, record)
-    assert meta is not None
-    assert "TaskName" not in meta.extra
-
-
-# ===========================================================================
-# _calc_scan_start_end_ts
-# ===========================================================================
-
-
-def test_calc_scan_start_end_ts_basic():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=300.0,
-    )
-    result = _calc_scan_start_end_ts(r)
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 0)
-    assert end == datetime(2025, 1, 15, 12, 5, 0)
-
-
-def test_calc_scan_start_end_ts_time_offset():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=300.0,
-    )
-    result = _calc_scan_start_end_ts(r, time_offset=10.0)
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 10)
-    assert end == datetime(2025, 1, 15, 12, 5, 10)
-
-
-def test_calc_scan_start_end_ts_timezone_conversion():
-    # BIDS acq_time stored as UTC 17:00; ReproStim is NY (UTC-5 in January)
-    # Expected: start shifted to NY 12:00
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T17:00:00",
-        duration_sec=60.0,
-    )
-    result = _calc_scan_start_end_ts(r, reprostim_tz=NY, bids_tz=ZoneInfo("UTC"))
-    assert result is not None
-    start, end = result
-    assert start == datetime(2025, 1, 15, 12, 0, 0)
-    assert end == datetime(2025, 1, 15, 12, 1, 0)
-
-
-def test_calc_scan_start_end_ts_none_duration_returns_none():
-    r = ScanRecord(
-        filename="func/test_bold.nii.gz",
-        acq_time="2025-01-15T12:00:00",
-        duration_sec=None,
-    )
-    assert _calc_scan_start_end_ts(r) is None
-
-
-# ===========================================================================
 # _find_bids_root
 # ===========================================================================
 
@@ -1007,56 +190,6 @@ def test_find_bids_root_fallback_sub_component(tmp_path):
 # Integration tests (synthetic BIDS fixture)
 # ===========================================================================
 
-# Path to the static BIDS fixture committed under tests/data/bids/
-_BIDS_FIXTURE = Path(__file__).parent.parent / "data" / "bids"
-_SCANS_TSV = str(
-    _BIDS_FIXTURE / "sub-qa" / "ses-20250814" / "sub-qa_ses-20250814_scans.tsv"
-)
-
-# Columns required by VaRecord / _load_tsv
-_VA_HEADER = (
-    "path\tpresent\tcomplete\tname\tstart_date\tstart_time\tend_date\tend_time\t"
-    "video_res_detected\tvideo_fps_detected\tvideo_dur_detected\t"
-    "video_res_recorded\tvideo_fps_recorded\tvideo_dur_recorded\t"
-    "video_size_mb\tvideo_rate_mbpm\taudio_sr\taudio_dur\tduration\tduration_h\t"
-    "no_signal_frames\tqr_records_number\tfile_log_coherent\t"
-    "no_signal_updated_on\tqr_updated_on\tupdated_on"
-)
-
-# Pre-built video row strings.
-# V1 covers scan 1 window [15:06:09, 15:06:29] on 2025-08-14.
-_VA_V1 = (
-    "video1.mkv\tTrue\tTrue\tvideo1.mkv\t2025-08-14\t15:05:00.000\t"
-    "2025-08-14\t15:10:00.000\t"
-    "1920x1080\t60\t300.0\t1920x1080\t60.0\tn/a\t100.0\t20.0\t"
-    "48000Hz 2ch aac\tn/a\t300.0\t00:05:00.000\tn/a\tn/a\tTrue\tn/a\tn/a\t"
-    "2025-08-14 15:05:00"
-)
-# V2 covers scan 2 window [15:13:03, 15:13:23] on 2025-08-14.
-_VA_V2 = (
-    "video2.mkv\tTrue\tTrue\tvideo2.mkv\t2025-08-14\t15:12:00.000\t"
-    "2025-08-14\t15:17:00.000\t"
-    "1920x1080\t60\t300.0\t1920x1080\t60.0\tn/a\t100.0\t20.0\t"
-    "48000Hz 2ch aac\tn/a\t300.0\t00:05:00.000\tn/a\tn/a\tTrue\tn/a\tn/a\t"
-    "2025-08-14 15:12:00"
-)
-# V3 also overlaps scan 1 window — used for the ambiguous-match test.
-_VA_V3 = (
-    "video3.mkv\tTrue\tTrue\tvideo3.mkv\t2025-08-14\t15:05:30.000\t"
-    "2025-08-14\t15:08:00.000\t"
-    "1920x1080\t60\t150.0\t1920x1080\t60.0\tn/a\t50.0\t10.0\t"
-    "48000Hz 2ch aac\tn/a\t150.0\t00:02:30.000\tn/a\tn/a\tTrue\tn/a\tn/a\t"
-    "2025-08-14 15:05:30"
-)
-
-
-def _write_videos_tsv(tmp_path: Path, *rows: str) -> str:
-    """Write a videos.tsv with the given row strings and return its path."""
-    content = "\n".join([_VA_HEADER] + list(rows)) + "\n"
-    p = tmp_path / "videos.tsv"
-    p.write_text(content)
-    return str(p)
-
 
 def _run(
     paths,
@@ -1075,6 +208,7 @@ def _run(
     """Call do_main with sensible test defaults; return (exit_code, output_lines)."""
     output = []
     ret = do_main(
+        inject_mode=InjectMode.REPROSTIM,
         paths=paths,
         videos_tsv=videos_tsv,
         # videos_tsv is always written under the test's tmp_path (see
@@ -1129,6 +263,22 @@ def test_do_inject_scans_json_creates_when_missing(tmp_path):
     assert scans_json.is_file()
     assert json.loads(scans_json.read_text()) == _load_default_scans_json()
     assert any("Created" in line for line in out)
+
+
+def test_do_inject_scans_json_qr_mode_uses_qr_sample(tmp_path):
+    """With inject_mode=QR, scans.json is created from base + qr columns."""
+    ctx = BiContext(
+        dataset_home=str(tmp_path),
+        inject_mode=InjectMode.QR,
+        dry_run=False,
+        recursive=False,
+    )
+
+    _do_inject_scans_json(ctx)
+
+    created = json.loads((tmp_path / "scans.json").read_text())
+    assert created == _load_default_scans_json(InjectMode.QR)
+    assert not set(REPROSTIM_COLS) & set(created)
 
 
 def test_do_inject_scans_json_noop_when_all_fields_present(tmp_path):
@@ -1239,6 +389,7 @@ def test_do_main_reports_error_when_dataset_home_missing(tmp_path):
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
     out = []
     ret = do_main(
+        inject_mode=InjectMode.REPROSTIM,
         paths=[_SCANS_TSV],
         videos_tsv=videos_tsv,
         dataset_home=str(tmp_path / "does-not-exist"),
@@ -1270,6 +421,7 @@ def test_do_main_reports_error_when_dataset_home_is_file(tmp_path):
     not_a_dir.write_text("")
     out = []
     ret = do_main(
+        inject_mode=InjectMode.REPROSTIM,
         paths=[_SCANS_TSV],
         videos_tsv=videos_tsv,
         dataset_home=str(not_a_dir),
@@ -1382,17 +534,6 @@ _TASK_REST_OUTPUT_JSON = (
 )
 # regex that matches only the first functional scan (not __dup-01 or anat)
 _MATCH_TASK_REST = r"task-rest_acq-p2_bold\.nii\.gz$"
-
-
-def _copy_bids_fixture(tmp_path: Path) -> Path:
-    """Copy the static BIDS fixture into tmp_path.
-
-    Returns the path to the copied scans.tsv so that output files will be
-    written next to it (under tmp_path), not into the committed fixture.
-    """
-    dst = tmp_path / "bids"
-    shutil.copytree(_BIDS_FIXTURE, dst)
-    return dst / "sub-qa" / "ses-20250814" / "sub-qa_ses-20250814_scans.tsv"
 
 
 def _pre_create_output(scans_tsv: Path) -> tuple:
@@ -1628,8 +769,8 @@ def test_metadata_only_dry_run_does_not_modify_file(tmp_path):
 
 
 def test_metadata_only_skips_ffprobe_call(tmp_path):
-    """--metadata-only never calls bids_properties_from_ffprobe (no sidecar
-    to enrich)."""
+    """--metadata-only never probes the source video (no sidecar to enrich);
+    only the existing media file is probed, to count its frames."""
     scans_tsv = _copy_bids_fixture(tmp_path)
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
     _pre_create_output(scans_tsv)
@@ -1649,7 +790,9 @@ def test_metadata_only_skips_ffprobe_call(tmp_path):
         )
 
     assert ret == 0
-    mock_ffprobe.assert_not_called()
+    mock_ffprobe.assert_called_once()
+    assert mock_ffprobe.call_args.args[0].endswith("_audiovideo.mkv")
+    assert mock_ffprobe.call_args.kwargs["count_frames"] is True
 
 
 def test_metadata_only_skips_makedirs(tmp_path):
@@ -1868,376 +1011,6 @@ def test_call_split_video_rfc6381_ffprobe_error_continues(tmp_path):
 
 
 # ===========================================================================
-# _parse_bids_float
-# ===========================================================================
-
-
-def test_parse_bids_float_valid():
-    assert _parse_bids_float("10.5") == 10.5
-
-
-def test_parse_bids_float_integer_string():
-    assert _parse_bids_float("5") == 5.0
-
-
-def test_parse_bids_float_na_returns_none():
-    assert _parse_bids_float("n/a") is None
-
-
-def test_parse_bids_float_none_returns_none():
-    assert _parse_bids_float(None) is None
-
-
-def test_parse_bids_float_empty_string_returns_none():
-    assert _parse_bids_float("") is None
-
-
-# ===========================================================================
-# _parse_bids_str
-# ===========================================================================
-
-
-def test_parse_bids_str_valid():
-    assert _parse_bids_str("video1.mkv") == "video1.mkv"
-
-
-def test_parse_bids_str_na_returns_none():
-    assert _parse_bids_str("n/a") is None
-
-
-def test_parse_bids_str_none_returns_none():
-    assert _parse_bids_str(None) is None
-
-
-def test_parse_bids_str_empty_string_returns_none():
-    assert _parse_bids_str("") is None
-
-
-# ===========================================================================
-# _format_bids_str
-# ===========================================================================
-
-
-def test_format_bids_str_none_returns_na():
-    assert _format_bids_str(None) == "n/a"
-
-
-def test_format_bids_str_float():
-    assert _format_bids_str(10.5) == "10.5"
-
-
-def test_format_bids_str_string_passthrough():
-    assert _format_bids_str("video1.mkv") == "video1.mkv"
-
-
-def test_format_bids_str_zero():
-    assert _format_bids_str(0.0) == "0.0"
-
-
-# ===========================================================================
-# _parse_scans_model — reprostim_* columns
-# ===========================================================================
-
-
-def _write_scans_tsv(path: Path, rows: list[str], header: str) -> None:
-    path.write_text("\n".join([header] + rows) + "\n", encoding="utf-8")
-
-
-def test_parse_scans_model_reprostim_cols_absent(tmp_path):
-    """reprostim_* fields default to None when columns are not in the TSV."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        ["func/bold.nii.gz\t2025-08-14T15:06:09.742500\tn/a\tabc123"],
-        "filename\tacq_time\toperator\trandstr",
-    )
-    model = _parse_scans_model(str(tsv))
-    r = model.records[0]
-    assert r.duration is None
-    assert r.reprostim_path is None
-    assert r.reprostim_offset is None
-    assert r.reprostim_buffer_before is None
-    assert r.reprostim_buffer_after is None
-
-
-def test_parse_scans_model_duration_parsed_as_float(tmp_path):
-    """duration is parsed as float when present in the TSV."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        ["func/bold.nii.gz\t2025-08-14T15:06:09.742500\t12.5\tn/a\tabc123"],
-        "filename\tacq_time\tduration\toperator\trandstr",
-    )
-    model = _parse_scans_model(str(tsv))
-    assert model.records[0].duration == pytest.approx(12.5)
-
-
-def test_parse_scans_model_reprostim_cols_present(tmp_path):
-    """reprostim_* fields are parsed correctly when columns exist in the TSV."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        [
-            "func/bold.nii.gz\t2025-08-14T15:06:09.742500\tn/a\tabc123"
-            "\tvideo1.mkv\t560.3\t10.0\t10.0"
-        ],
-        "filename\tacq_time\toperator\trandstr"
-        "\treprostim_path\treprostim_offset\treprostim_buffer_before\t"
-        "reprostim_buffer_after",
-    )
-    model = _parse_scans_model(str(tsv))
-    r = model.records[0]
-    assert r.reprostim_path == "video1.mkv"
-    assert r.reprostim_offset == 560.3
-    assert r.reprostim_buffer_before == 10.0
-    assert r.reprostim_buffer_after == 10.0
-
-
-def test_parse_scans_model_reprostim_cols_na(tmp_path):
-    """reprostim_* fields become None when TSV cells contain 'n/a'."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        [
-            "func/bold.nii.gz\t2025-08-14T15:06:09.742500\tn/a\tabc123"
-            "\tn/a\tn/a\tn/a\tn/a"
-        ],
-        "filename\tacq_time\toperator\trandstr"
-        "\treprostim_path\treprostim_offset\treprostim_buffer_before\t"
-        "reprostim_buffer_after",
-    )
-    model = _parse_scans_model(str(tsv))
-    r = model.records[0]
-    assert r.reprostim_path is None
-    assert r.reprostim_offset is None
-    assert r.reprostim_buffer_before is None
-    assert r.reprostim_buffer_after is None
-
-
-def test_parse_scans_model_reprostim_cols_not_in_extra(tmp_path):
-    """reprostim_* columns are excluded from ScanRecord.extra."""
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(
-        tsv,
-        [
-            "func/bold.nii.gz\t2025-08-14T15:06:09.742500\tn/a\tabc123"
-            "\tvideo1.mkv\t560.3\t10.0\t10.0"
-        ],
-        "filename\tacq_time\toperator\trandstr"
-        "\treprostim_path\treprostim_offset\treprostim_buffer_before\t"
-        "reprostim_buffer_after",
-    )
-    model = _parse_scans_model(str(tsv))
-    for col in _REPROSTIM_COLS:
-        assert col not in model.records[0].extra
-
-
-# ===========================================================================
-# _save_scans_model
-# ===========================================================================
-
-
-def _make_scans_model(tmp_path: Path, extra_header="", extra_values="") -> ScansModel:
-    """Write a minimal _scans.tsv and parse it into a ScansModel."""
-    header = "filename\tacq_time\toperator" + extra_header
-    row = "func/bold.nii.gz\t2025-08-14T15:06:09.742500\tn/a" + extra_values
-    tsv = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    _write_scans_tsv(tsv, [row], header)
-    return _parse_scans_model(str(tsv))
-
-
-def test_save_scans_model_appends_reprostim_cols(tmp_path):
-    """reprostim_* columns are appended to the right of existing columns."""
-    model = _make_scans_model(tmp_path)
-    model.records[0].reprostim_path = "video1.mkv"
-    model.records[0].reprostim_offset = 560.3
-    model.records[0].reprostim_buffer_before = 10.0
-    model.records[0].reprostim_buffer_after = 10.0
-
-    _save_scans_model(model)
-
-    saved = _parse_scans_model(model.path)
-    r = saved.records[0]
-    assert r.reprostim_path == "video1.mkv"
-    assert r.reprostim_offset == 560.3
-    assert r.reprostim_buffer_before == 10.0
-    assert r.reprostim_buffer_after == 10.0
-
-
-def test_save_scans_model_none_written_as_na(tmp_path):
-    """None reprostim_* fields are written as 'n/a' and round-trip back to None."""
-    model = _make_scans_model(tmp_path)
-    # Leave all reprostim_* fields as None (default).
-    _save_scans_model(model)
-
-    content = Path(model.path).read_text(encoding="utf-8")
-    for col in _REPROSTIM_COLS:
-        assert col in content
-
-    saved = _parse_scans_model(model.path)
-    r = saved.records[0]
-    assert r.reprostim_path is None
-    assert r.reprostim_offset is None
-    assert r.reprostim_buffer_before is None
-    assert r.reprostim_buffer_after is None
-
-
-def test_save_scans_model_preserves_existing_columns(tmp_path):
-    """Existing columns (operator, randstr) are preserved after save."""
-    model = _make_scans_model(
-        tmp_path, extra_header="\trandstr", extra_values="\tabc123"
-    )
-    _save_scans_model(model)
-
-    saved = _parse_scans_model(model.path)
-    assert saved.records[0].extra.get("operator") == "n/a"
-    assert saved.records[0].extra.get("randstr") == "abc123"
-
-
-def test_save_scans_model_reprostim_cols_order(tmp_path):
-    """reprostim_* columns appear in _REPROSTIM_COLS order after existing columns."""
-    model = _make_scans_model(tmp_path)
-    _save_scans_model(model)
-
-    with open(model.path, newline="", encoding="utf-8") as f:
-        fieldnames = list(csv.DictReader(f, delimiter="\t").fieldnames or [])
-
-    reprostim_positions = [fieldnames.index(c) for c in _REPROSTIM_COLS]
-    assert reprostim_positions == sorted(
-        reprostim_positions
-    ), "reprostim_* columns are not in the expected order"
-    # All reprostim_* cols appear after all non-reprostim cols.
-    non_reprostim = [i for i, f in enumerate(fieldnames) if f not in _REPROSTIM_COLS]
-    assert max(non_reprostim) < min(reprostim_positions)
-
-
-def test_save_scans_model_unix_line_endings(tmp_path):
-    """Saved file uses Unix line endings (LF only, no CR)."""
-    model = _make_scans_model(tmp_path)
-    _save_scans_model(model)
-    raw = Path(model.path).read_bytes()
-    assert b"\r" not in raw
-
-
-def test_save_scans_model_idempotent(tmp_path):
-    """Saving twice does not duplicate reprostim_* columns."""
-    model = _make_scans_model(tmp_path)
-    model.records[0].reprostim_path = "video1.mkv"
-    _save_scans_model(model)
-
-    model2 = _parse_scans_model(model.path)
-    model2.records[0].reprostim_path = "video1.mkv"
-    _save_scans_model(model2)
-
-    with open(model.path, newline="", encoding="utf-8") as f:
-        fieldnames = list(csv.DictReader(f, delimiter="\t").fieldnames or [])
-
-    for col in _REPROSTIM_COLS:
-        assert fieldnames.count(col) == 1, f"Column '{col}' duplicated after two saves"
-
-
-def test_save_scans_model_handles_readonly_annex_symlink(tmp_path):
-    """_scans.tsv itself may be a git-annex symlink to a read-only object
-    (a DataLad dataset can annex any file by .gitattributes policy, not only
-    large binaries). _save_scans_model must remove it first rather than
-    raising PermissionError trying to write through the symlink."""
-    model = _make_scans_model(tmp_path)
-    scans_path = Path(model.path)
-
-    # Simulate a git-annex object store with a read-only object file, and
-    # replace the real scans.tsv with a symlink pointing to it.
-    annex_object = tmp_path / "annex_object.tsv"
-    annex_object.write_text(scans_path.read_text(encoding="utf-8"), encoding="utf-8")
-    annex_object.chmod(0o444)
-    original_content = scans_path.read_text(encoding="utf-8")
-    scans_path.unlink()
-    scans_path.symlink_to(annex_object)
-    assert scans_path.is_symlink()
-
-    model.records[0].reprostim_path = "video1.mkv"
-    _save_scans_model(model)
-
-    assert not scans_path.is_symlink(), "symlink should be replaced by a regular file"
-    saved = scans_path.read_text(encoding="utf-8")
-    assert "video1.mkv" in saved
-    # The read-only annex object itself must be untouched.
-    assert annex_object.read_text(encoding="utf-8") == original_content
-
-
-def test_parse_scans_model_stores_orig_content(tmp_path):
-    """_parse_scans_model keeps the raw file content in orig_content."""
-    model = _make_scans_model(tmp_path)
-    assert model.orig_content == Path(model.path).read_text(encoding="utf-8")
-
-
-def test_save_scans_model_unchanged_content_skips_write(tmp_path):
-    """Saving a model whose serialised content equals the file on disk does
-    not touch the file, so an annexed _scans.tsv symlink stays a symlink."""
-    model = _make_scans_model(tmp_path)
-    # First save normalises the layout (adds duration/reprostim_* columns).
-    _save_scans_model(model)
-    scans_path = Path(model.path)
-
-    annex_object = tmp_path / "annex_object.tsv"
-    annex_object.write_text(scans_path.read_text(encoding="utf-8"), encoding="utf-8")
-    annex_object.chmod(0o444)
-    scans_path.unlink()
-    scans_path.symlink_to(annex_object)
-
-    model2 = _parse_scans_model(str(scans_path))
-    _save_scans_model(model2)
-
-    assert scans_path.is_symlink(), "unchanged file must not be rewritten"
-
-
-def test_save_scans_model_second_save_skipped(tmp_path):
-    """After a write, orig_content is updated, so saving the same model again
-    does not reopen the file for writing."""
-    model = _make_scans_model(tmp_path)
-    model.records[0].reprostim_path = "video1.mkv"
-
-    with patch("reprostim.bids.inject.open", create=True, side_effect=open) as m:
-        _save_scans_model(model)
-        assert m.call_count == 1
-        assert model.orig_content == Path(model.path).read_text(encoding="utf-8")
-
-        _save_scans_model(model)
-        assert m.call_count == 1, "second save of unchanged model must be skipped"
-
-
-def test_save_scans_model_changed_record_is_written(tmp_path):
-    """Modifying a record after loading an already-normalised file triggers
-    a write."""
-    model = _make_scans_model(tmp_path)
-    _save_scans_model(model)
-
-    model2 = _parse_scans_model(model.path)
-    model2.records[0].reprostim_path = "video1.mkv"
-    _save_scans_model(model2)
-
-    saved = _parse_scans_model(model.path)
-    assert saved.records[0].reprostim_path == "video1.mkv"
-
-
-def test_save_scans_model_without_orig_content_always_writes(tmp_path):
-    """A model constructed directly (orig_content is None) is always written."""
-    scans_path = tmp_path / "sub-qa_ses-20250814_scans.tsv"
-    record = ScanRecord(
-        filename="func/bold.nii.gz",
-        acq_time="2025-08-14T15:06:09.742500",
-        kind=ScanRecordKind.NIFTI_GZ,
-    )
-    model = ScansModel(path=str(scans_path), records=[record])
-    assert model.orig_content is None
-
-    _save_scans_model(model)
-
-    assert scans_path.exists()
-    saved = _parse_scans_model(str(scans_path))
-    assert saved.records[0].filename == "func/bold.nii.gz"
-
-
-# ===========================================================================
 # _scans.tsv annotation write-back (integration)
 # ===========================================================================
 
@@ -2259,7 +1032,7 @@ def _tsv_rows(path: Path) -> dict:
 
 
 def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
-    """Regression: a media row appended mid-loop (via _upsert_media_row) must
+    """Regression: a media row appended mid-loop (via upsert_media_row) must
     not be revisited by the same `for sr in scans.records` loop as if it were
     an acquisition. Python's list iterator does visit items appended during
     iteration, so the newly built media ScanRecord's `kind` must be set
@@ -2273,14 +1046,29 @@ def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
     sr = _fake_split_result(
         buffer_before=5.0, buffer_after=3.0, orig_buffer_offset=69.7
     )
+    sr.buffer_duration = 12.0
     call_count = 0
+    probes = []
+
+    def _fake_probe(path, props=None, count_frames=False):
+        probes.append((Path(path).name, count_frames))
+        props = {} if props is None else props
+        if count_frames:
+            props["VideoFrameCount"] = 720
+        return props
 
     def _fake_split(**kwargs):
         nonlocal call_count
         call_count += 1
         return 0, [sr]
 
-    with patch("reprostim.video.split.do_main", side_effect=_fake_split):
+    with (
+        patch("reprostim.video.split.do_main", side_effect=_fake_split),
+        patch(
+            "reprostim.bids.inject.bids_properties_from_ffprobe",
+            side_effect=_fake_probe,
+        ),
+    ):
         _run(
             [str(scans_tsv)],
             videos_tsv,
@@ -2293,8 +1081,18 @@ def test_scans_tsv_media_row_not_reprocessed_as_acquisition(tmp_path):
     assert call_count == 1, "split-video should run once, not once per revisit"
 
     media = _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]
-    for col in _REPROSTIM_COLS:
+    # the isotime/video_* columns (REPROSTIM_COLS[4:]) are checked separately
+    for col in REPROSTIM_COLS[:4]:
         assert media[col] != "n/a", f"{col} was wiped — media row got reprocessed"
+    # clip length is reported in video_duration, not in duration
+    assert media["duration"] == "n/a"
+    assert media["video_duration"] == "12.0"
+    assert media["reprostim_isotime_start"] == "2025-08-14T15:05:00"
+    # exact count is requested for the injected clip only
+    assert media["video_framecount"] == "720"
+    assert [name for name, exact in probes if exact] == [
+        Path(_TASK_REST_OUTPUT_MKV).name
+    ]
 
 
 def test_scans_tsv_successful_injection_writes_reprostim_cols(tmp_path):
@@ -2328,7 +1126,7 @@ def test_scans_tsv_successful_injection_writes_reprostim_cols(tmp_path):
 
     # Source acquisition row: reprostim_* always n/a under the new design.
     matched = rows["func/sub-qa_ses-20250814_task-rest_acq-p2_bold.nii.gz"]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert matched[col] == "n/a"
 
     # Dedicated media row carries the real values.
@@ -2346,7 +1144,7 @@ def test_scans_tsv_successful_injection_writes_reprostim_cols(tmp_path):
 
     # Non-injected rows get n/a.
     anat = rows["anat/sub-qa_ses-20250814_T1w.nii.gz"]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert anat[col] == "n/a"
 
 
@@ -2356,14 +1154,14 @@ def test_scans_tsv_failed_split_clears_stale_reprostim_cols(tmp_path):
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
 
     # Pre-populate reprostim_* with stale values (simulates a prior successful run).
-    model = _parse_scans_model(str(scans_tsv))
+    model = parse_scans_model(str(scans_tsv))
     for rec in model.records:
         if rec.filename.endswith("task-rest_acq-p2_bold.nii.gz"):
             rec.reprostim_path = "old_video.mkv"
             rec.reprostim_offset = 999.0
             rec.reprostim_buffer_before = 20.0
             rec.reprostim_buffer_after = 20.0
-    _save_scans_model(model)
+    save_scans_model(model)
 
     def _fake_split(**kwargs):
         return 1, []  # failure
@@ -2380,7 +1178,7 @@ def test_scans_tsv_failed_split_clears_stale_reprostim_cols(tmp_path):
     matched = _tsv_rows(scans_tsv)[
         "func/sub-qa_ses-20250814_task-rest_acq-p2_bold.nii.gz"
     ]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert matched[col] == "n/a", f"{col} should be n/a after failed split"
 
 
@@ -2391,7 +1189,7 @@ def test_scans_tsv_rerun_updates_in_place_no_duplication(tmp_path):
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
 
     # Simulate a prior run that already produced a correct dedicated media row.
-    model = _parse_scans_model(str(scans_tsv))
+    model = parse_scans_model(str(scans_tsv))
     model.records.append(
         ScanRecord(
             filename=_TASK_REST_OUTPUT_MKV,
@@ -2403,7 +1201,7 @@ def test_scans_tsv_rerun_updates_in_place_no_duplication(tmp_path):
             reprostim_buffer_after=0.0,
         )
     )
-    _save_scans_model(model)
+    save_scans_model(model)
     n_rows_before = len(_tsv_rows(scans_tsv))
 
     sr = _fake_split_result(
@@ -2427,7 +1225,7 @@ def test_scans_tsv_rerun_updates_in_place_no_duplication(tmp_path):
         fieldnames = list(reader.fieldnames or [])
         rows = {r["filename"]: r for r in reader}
 
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert fieldnames.count(col) == 1, f"Column '{col}' duplicated after re-run"
     assert len(rows) == n_rows_before, "media row should be updated, not duplicated"
 
@@ -2455,9 +1253,9 @@ def test_scans_tsv_existing_media_row_untouched_when_not_reinjected(tmp_path):
         reprostim_buffer_before=5.0,
         reprostim_buffer_after=3.0,
     )
-    model = _parse_scans_model(str(scans_tsv))
+    model = parse_scans_model(str(scans_tsv))
     model.records.append(stale_media_row)
-    _save_scans_model(model)
+    save_scans_model(model)
     before = _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]
 
     def _fake_split(**kwargs):
@@ -2486,7 +1284,7 @@ def test_scans_tsv_migrates_pre_276_layout_in_one_run(tmp_path):
     videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
 
     # Simulate pre-#276 output: both scan rows have stale real values.
-    model = _parse_scans_model(str(scans_tsv))
+    model = parse_scans_model(str(scans_tsv))
     for rec in model.records:
         if rec.filename.endswith(
             "task-rest_acq-p2_bold.nii.gz"
@@ -2495,7 +1293,7 @@ def test_scans_tsv_migrates_pre_276_layout_in_one_run(tmp_path):
             rec.reprostim_offset = 100.0
             rec.reprostim_buffer_before = 1.0
             rec.reprostim_buffer_after = 1.0
-    _save_scans_model(model)
+    save_scans_model(model)
 
     sr = _fake_split_result(
         buffer_before=5.0, buffer_after=3.0, orig_buffer_offset=69.7
@@ -2518,14 +1316,14 @@ def test_scans_tsv_migrates_pre_276_layout_in_one_run(tmp_path):
 
     # Re-injected row: reprostim_* n/a, dedicated media row created.
     matched = rows["func/sub-qa_ses-20250814_task-rest_acq-p2_bold.nii.gz"]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert matched[col] == "n/a"
     assert _TASK_REST_OUTPUT_MKV in rows
 
     # __dup-01 row wasn't re-injected this run (excluded by --match), but its
     # stale reprostim_* values are still forced to n/a on save.
     dup_row = rows["func/sub-qa_ses-20250814_task-rest_acq-p2_bold__dup-01.nii.gz"]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert dup_row[col] == "n/a"
 
 
@@ -2582,7 +1380,7 @@ def test_scans_tsv_top_stimuli_layout_creates_no_media_row(tmp_path):
     rows = _tsv_rows(scans_tsv)
     assert _TASK_REST_OUTPUT_MKV not in rows
     matched = rows["func/sub-qa_ses-20250814_task-rest_acq-p2_bold.nii.gz"]
-    for col in _REPROSTIM_COLS:
+    for col in REPROSTIM_COLS:
         assert matched[col] == "n/a"
 
 
@@ -2603,140 +1401,6 @@ def test_scans_tsv_dry_run_does_not_modify_file(tmp_path):
     assert scans_tsv.read_text(encoding="utf-8") == original_content
 
 
-# ===========================================================================
-# CLI tests (Click CliRunner) for cmd_bids_inject
-# ===========================================================================
-
-
-def test_cli_help_renders_without_error():
-    """--help exits with code 0 and produces output."""
-    result = CliRunner().invoke(bids_inject, ["--help"])
-    assert result.exit_code == 0
-    assert "Usage" in result.output
-
-
-def test_cli_missing_videos_option_nonzero_exit(tmp_path):
-    """Omitting the required -f/--videos option produces a non-zero exit."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    result = CliRunner().invoke(bids_inject, [str(scans_tsv)])
-    assert result.exit_code != 0
-
-
-def test_cli_nonzero_do_main_result_propagated_to_exit_code(tmp_path):
-    """A non-zero do_main() result must become the process exit code.
-
-    Regression test: the command used to `return res` from the Click
-    callback, which Click's standalone-mode main() silently discards
-    (the process exits 0 no matter what `res` was, unless an exception
-    is raised or ctx.exit()/sys.exit() is called explicitly). This is
-    the exact bug reported from a real Linux run of bids-inject.
-    """
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=3):
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv],
-        )
-    assert result.exit_code == 3
-
-
-def test_cli_zero_do_main_result_exits_zero(tmp_path):
-    """A zero do_main() result still exits 0 (baseline success case)."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=0):
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv],
-        )
-    assert result.exit_code == 0
-
-
-def test_cli_dry_run_short_flag_is_n(tmp_path):
-    """`-n` is the --dry-run short flag; forwarded to do_main as dry_run=True.
-
-    Regression test: `--dry-run`'s short flag was changed from `-d` to `-n`
-    (rsync/make "no-op" convention) to free up `-d` for a planned
-    `--dataset` option.
-    """
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=0) as mock_dm:
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv, "-n"],
-        )
-    assert result.exit_code == 0
-    assert mock_dm.call_args.kwargs["dry_run"] is True
-
-
-def test_cli_dataset_defaults_to_current_directory(tmp_path):
-    """--dataset defaults to '.' when not specified."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=0) as mock_dm:
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv],
-        )
-    assert result.exit_code == 0
-    assert mock_dm.call_args.kwargs["dataset_home"] == "."
-
-
-def test_cli_dataset_short_flag_forwarded(tmp_path):
-    """-d/--dataset is forwarded to do_main as dataset_home."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-    dataset_dir = tmp_path / "dataset"
-    dataset_dir.mkdir()
-
-    with patch("reprostim.bids.inject.do_main", return_value=0) as mock_dm:
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv, "-d", str(dataset_dir)],
-        )
-    assert result.exit_code == 0
-    assert mock_dm.call_args.kwargs["dataset_home"] == str(dataset_dir)
-
-
-def test_cli_metadata_only_defaults_to_false(tmp_path):
-    """--metadata-only defaults to False when not specified."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=0) as mock_dm:
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv],
-        )
-    assert result.exit_code == 0
-    assert mock_dm.call_args.kwargs["metadata_only"] is False
-
-
-def test_cli_metadata_only_short_flag_forwarded(tmp_path):
-    """-M/--metadata-only is forwarded to do_main as metadata_only=True.
-
-    STUB: only checks CLI → do_main plumbing; --metadata-only has no
-    processing behavior implemented yet (see inject-spec.md Metadata-Only
-    Mode).
-    """
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    with patch("reprostim.bids.inject.do_main", return_value=0) as mock_dm:
-        result = CliRunner().invoke(
-            bids_inject,
-            [str(scans_tsv), "-f", videos_tsv, "-M"],
-        )
-    assert result.exit_code == 0
-    assert mock_dm.call_args.kwargs["metadata_only"] is True
-
-
 def test_bicontext_metadata_only_defaults_to_false():
     """BiContext.metadata_only defaults to False when not passed."""
     ctx = BiContext(dry_run=True, recursive=False)
@@ -2747,18 +1411,6 @@ def test_bicontext_metadata_only_explicit_true():
     """BiContext.metadata_only stores an explicit True value."""
     ctx = BiContext(dry_run=True, recursive=False, metadata_only=True)
     assert ctx.metadata_only is True
-
-
-def test_cli_dataset_nonexistent_dir_nonzero_exit(tmp_path):
-    """A --dataset path that doesn't exist is rejected by Click's Path(exists=True)."""
-    scans_tsv = _copy_bids_fixture(tmp_path)
-    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
-
-    result = CliRunner().invoke(
-        bids_inject,
-        [str(scans_tsv), "-f", videos_tsv, "-d", str(tmp_path / "missing")],
-    )
-    assert result.exit_code != 0
 
 
 # ---------------------------------------------------------------------------
@@ -2902,23 +1554,67 @@ def test_ignore_path_all_rows_ignored_nothing_processed(tmp_path):
     assert not [f for f in _tsv_rows(scans_tsv) if "recording-reprostim" in f]
 
 
-def test_cli_ignore_path_repeatable(tmp_path):
-    with patch("reprostim.bids.inject.do_main", return_value=0) as m:
-        videos = tmp_path / "videos.tsv"
-        videos.write_text("")
-        res = CliRunner().invoke(
-            bids_inject,
-            [
-                str(tmp_path),
-                "-f",
-                str(videos),
-                "-d",
-                str(tmp_path),
-                "--ignore-path",
-                "sub-01",
-                "-i",
-                "sub-02/*",
-            ],
+def test_scans_tsv_media_row_written_when_frame_count_fails(tmp_path):
+    """A failing ffprobe on the clip leaves video_framecount n/a."""
+    scans_tsv = _copy_bids_fixture(tmp_path)
+    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
+
+    def _failing_probe(path, props=None, count_frames=False):
+        if count_frames:
+            raise RuntimeError("boom")
+        return props
+
+    with (
+        patch(
+            "reprostim.video.split.do_main",
+            return_value=(0, [_fake_split_result()]),
+        ),
+        patch(
+            "reprostim.bids.inject.bids_properties_from_ffprobe",
+            side_effect=_failing_probe,
+        ),
+    ):
+        ret, _ = _run(
+            [str(scans_tsv)],
+            videos_tsv,
+            match=_MATCH_TASK_REST,
+            dry_run=False,
+            overwrite="always",
         )
-    assert res.exit_code == 0, res.output
-    assert m.call_args.kwargs["ignore_paths"] == ["sub-01", "sub-02/*"]
+
+    assert ret == 0
+    assert _tsv_rows(scans_tsv)[_TASK_REST_OUTPUT_MKV]["video_framecount"] == "n/a"
+
+
+@pytest.mark.parametrize(
+    "media,expected",
+    [
+        ("func/a_recording-reprostim_audiovideo.mkv", "func/a_recording-reprostim"),
+        ("a_recording-reprostim_video.mkv", "a_recording-reprostim"),
+        ("a_recording-reprostim_audio.mkv", "a_recording-reprostim"),
+    ],
+)
+def test_calc_qr_events_path(media, expected):
+    assert _calc_qr_events_path(media) == f"{expected}_events.tsv"
+
+
+def test_calc_qr_events_path_keeps_reproin_suffix():
+    assert _calc_qr_events_path("a_recording-reprostim_audiovideo__dup-01.mkv") == (
+        "a_recording-reprostim_events__dup-01.tsv"
+    )
+
+
+def test_calc_qr_events_path_not_media_raises():
+    with pytest.raises(ValueError):
+        _calc_qr_events_path("func/a_bold.nii.gz")
+
+
+def test_reprostim_mode_does_not_create_events_json(tmp_path):
+    """events.json belongs to bids-qr-inject only."""
+    scans_tsv = _copy_bids_fixture(tmp_path)
+    videos_tsv = _write_videos_tsv(tmp_path, _VA_V1)
+
+    _run([str(scans_tsv)], videos_tsv, dry_run=False)
+
+    assert (tmp_path / "scans.json").exists()
+    assert not (tmp_path / "events.json").exists()
