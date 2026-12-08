@@ -1,3 +1,16 @@
+# 0.7.39 (Tue Dec 08 2026)
+
+#### 🐛 Bug Fix
+
+- Fix auto-release action failed in v0.7.39 [#292](https://github.com/ReproNim/reprostim/pull/292) ([@vmdocua](https://github.com/vmdocua))
+- Implement `bids-qr-inject` command [#288](https://github.com/ReproNim/reprostim/pull/288) ([@vmdocua](https://github.com/vmdocua))
+
+#### Authors: 1
+
+- Vadim Melnik ([@vmdocua](https://github.com/vmdocua))
+
+---
+
 # 0.7.38 (Thu Oct 29 2026)
 
 #### 🐛 Bug Fix
