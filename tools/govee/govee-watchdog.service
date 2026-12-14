@@ -1,0 +1,6 @@
+[Unit]
+Description=Reset BT dongle if goveebttemplogger stopped logging
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/govee-watchdog
