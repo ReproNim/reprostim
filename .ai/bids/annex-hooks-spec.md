@@ -95,8 +95,11 @@ The script is self-contained: no `reprostim`, Python or DataLad needed on the ma
 
 The scenario lives in a delimited block so several scenarios and foreign hook content can coexist:
 
-```sh
-#!/bin/sh
+A hook file created from scratch starts with the `/bin/sh` shebang line, followed by the block
+(the shebang is not repeated here: CI shellcheck selects any tracked file with a shebang at
+the start of a line, which would pull this `.md` into the check):
+
+```text
 # BEGIN REPROSTIM-VIDEO-CURATION (installed by reprostim setup-annex-hooks)
 ...
 # END REPROSTIM-VIDEO-CURATION
