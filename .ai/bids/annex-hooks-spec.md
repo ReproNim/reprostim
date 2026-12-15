@@ -14,7 +14,8 @@ A human or AI reviewer later "releases" a file by removing the `distribution-res
 
 Corresponds to GitHub issue: https://github.com/ReproNim/reprostim/issues/287
 
-**Status: specification only.** See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
+**Status: command stub and hook template placeholders only** (the logic is not implemented).
+See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
 Everything not stated in the issue is a **proposal**, listed in
 [Open Questions / TODOs](#open-questions--todos).
 
@@ -55,6 +56,12 @@ Hook logic is not embedded in Python strings. It lives in packaged template file
 | `pre-commit-annex.videos-curation.fragment` | block inside `<hooks dir>/pre-commit-annex` | `BEGIN/END REPROSTIM-VIDEOS-CURATION` block that only **calls** the script below |
 | `reprostim-videos-curation` | `<hooks dir>/reprostim-videos-curation` | **Standalone implementation** of the `videos-curation` scenario |
 
+Terminology: a **fragment** is the template file (`*.fragment`), a **block** is the region of
+an installed hook delimited by the `BEGIN`/`END` lines. The `.fragment` suffix was chosen over
+`.block`, `.part`, `.snippet`, `.template`, `.inc` and no suffix: `template` suggests variable
+substitution (the fragment is inserted verbatim), `.inc` and no suffix are ambiguous, and
+`fragment` is the term used throughout this spec.
+
 Naming: `<hook name>.<scenario>.fragment` for fragments (one per scenario and hook), and
 `reprostim-<scenario>` for standalone scripts. The standalone script is installed without an
 extension, under the same name as the template.
@@ -68,7 +75,11 @@ Rules:
   created from the default or already existed. There is no separate code path for a fresh file.
 - The standalone script and the default hook have shebangs, so CI shellcheck lints them (its
   selector matches any tracked file with a shebang at the start of a line). They must be
-  shellcheck-clean. The fragment has no shebang, so it is not linted by itself.
+  shellcheck-clean. The fragment has no shebang, so CI does not lint it: a test runs
+  `shellcheck -s sh` on it when `shellcheck` is available.
+- Current state: the default hook and the fragment have their final content (their invocation
+  detail depends on [Open Question #1](#open-questions--todos)); `reprostim-videos-curation` is a
+  placeholder that does nothing (`exit 0`) and never blocks a commit.
 - The standalone script has a version line, `# reprostim-hook-version: <N>`, so the installer can
   tell an outdated script from an up-to-date one.
 - Packaging: confirm with a wheel build that the files are included (`pyproject.toml` lists only

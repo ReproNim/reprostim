@@ -2,7 +2,7 @@
 
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
-**Status: specification only** — no code yet. Items marked *(proposal)* come from the spec's own
+**Status: stub** — command stub and hook template placeholders exist, the logic is not implemented. Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ---
@@ -53,13 +53,15 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## Hook templates — `src/reprostim/assets/bids/hooks/`
 
-- [ ] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean
-- [ ] `pre-commit-annex.videos-curation.fragment` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
-  - [ ] Resolve hooks dir via `git rev-parse --git-path hooks`, not `$0`
-  - [ ] Call the script only if it is an executable file, otherwise warn on stderr
-  - [ ] Never fail the commit
+- [x] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean
+- [x] `pre-commit-annex.videos-curation.fragment` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
+      (suffix `.fragment` confirmed, see spec "Hook templates")
+  - [x] Resolve hooks dir via `git rev-parse --git-path hooks`, not `$0`
+  - [x] Call the script only if it is an executable file, otherwise warn on stderr
+  - [x] Never fail the commit
+  - [ ] Re-check the call once Open Question #1 (how `pre-commit-annex` is invoked) is answered
 - [ ] `reprostim-videos-curation` — standalone script, shellcheck-clean, with
-      `# reprostim-hook-version: <N>`
+      `# reprostim-hook-version: <N>` (placeholder exists: version `0`, does nothing, `exit 0`)
   - [ ] Select newly added paths (`--diff-filter=A`, NUL-separated)
   - [ ] Match media extensions, `*_events.tsv` (pending decision #4) and `*_scans.tsv`
   - [ ] Detect annexed files (symlink and unlocked pointer)
@@ -93,6 +95,11 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## Tests — `tests/bids/test_annex_hooks.py`
 
+- [ ] Templates: all three exist and are readable via `importlib.resources`
+- [ ] Templates: default hook and standalone script pass `shellcheck`; the fragment passes
+      `shellcheck -s sh` (CI does not lint it, no shebang); skipped when `shellcheck` is missing
+- [ ] Fragment: composed with the default hook, exits `0` with the script present, missing and
+      not executable (warns on stderr when missing)
 - [ ] Skip when `git` / `git-annex` unavailable
 - [ ] Install: fresh, append to foreign hook, idempotent, replace outdated, `--force`,
       `--dry-run`, unknown scenario, non-repo, non-annex repo
