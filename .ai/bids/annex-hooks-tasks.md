@@ -3,7 +3,7 @@
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
 **Status: partially implemented** — the `reprostim-videos-curation` script is implemented and
-tested; the command (`do_main`), the installer, `is_annex_dataset` and
+tested, and so is `is_annex_dataset`; the command (`do_main`), the installer and
 `get_installed_scenarios` are still stubs. Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
@@ -55,9 +55,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
   - [ ] Identical block: unchanged ("already installed"); different block: replace only the block
   - [ ] `--force` rewrites the block
 - [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
-- [x] `is_annex_dataset(dataset_home) -> bool` API stub (raises `NotImplementedError`)
+- [x] `is_annex_dataset(dataset_home) -> bool`
 - [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]` API stub
-- [ ] Implement `is_annex_dataset`: git repo with git-annex initialized, never raises
+- [x] Implement `is_annex_dataset`: one call, `git config --local --get-regexp '^annex\.uuid'`,
+      true when the output contains `annex.uuid`; never raises
 - [ ] Implement `get_installed_scenarios`: token substring search in `<hooks dir>/pre-commit-annex`
       (hooks dir via `git rev-parse --git-path hooks`), empty set when none, never raises
 
@@ -122,8 +123,9 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [ ] Hook: plain-git file, non-matching annexed file, modified file, already-marked file
       are not changed
 - [ ] Hook: mixed commit; `git annex add` + `git commit`; `datalad save` when available
-- [x] `is_annex_dataset` / `get_installed_scenarios` stubs raise `NotImplementedError`
-- [ ] `is_annex_dataset`: annex repo, git repo without annex, plain dir, missing dir, no `git`
+- [x] `get_installed_scenarios` stub raises `NotImplementedError`
+- [x] `is_annex_dataset`: annex repo, subdirectory, linked worktree, git repo without annex, plain
+      dir, missing dir, file path, no `git` on PATH
 - [ ] `get_installed_scenarios`: empty, token present, hand-made token-only hook,
       `core.hooksPath`, worktree, non-repository
 - [ ] `bids-inject`: warning when annex dataset and scenario not installed, none when installed /

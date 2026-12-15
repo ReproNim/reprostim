@@ -10,6 +10,7 @@ is installed.
 """
 
 import logging
+import subprocess
 from enum import Enum
 from typing import Callable, List, Set
 
@@ -32,9 +33,20 @@ def is_annex_dataset(dataset_home: str) -> bool:
 
     :param dataset_home: Dataset (git repo) home directory.
     :return: ``True`` for an initialized git-annex repository.
-    :raises NotImplementedError: Always, until the logic is implemented.
     """
-    raise NotImplementedError("is_annex_dataset is not implemented yet (issue #287)")
+    try:
+        # run: git config --local --get-regexp '^annex\.uuid'
+        res = subprocess.run(
+            ["git", "config", "--local", "--get-regexp", r"^annex\.uuid"],
+            cwd=dataset_home,
+            capture_output=True,
+            text=True,
+        )
+        logger.debug(res.stdout)
+    except OSError as e:
+        logger.debug(f"git config failed in {dataset_home}: {e}")
+        return False
+    return "annex.uuid" in res.stdout
 
 
 def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:

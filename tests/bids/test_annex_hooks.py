@@ -43,11 +43,6 @@ def test_do_main_not_implemented(tmp_path):
         do_main(str(tmp_path), [Scenario.VIDEOS_CURATION])
 
 
-def test_is_annex_dataset_not_implemented(tmp_path):
-    with pytest.raises(NotImplementedError):
-        is_annex_dataset(str(tmp_path))
-
-
 def test_get_installed_scenarios_not_implemented(tmp_path):
     with pytest.raises(NotImplementedError):
         get_installed_scenarios(str(tmp_path))
@@ -66,6 +61,7 @@ SCRIPT = str(
     files("reprostim") / "assets" / "bids" / "annex_hooks" / "reprostim-videos-curation"
 )
 
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
 needs_annex = pytest.mark.skipif(
     shutil.which("git") is None or shutil.which("git-annex") is None,
     reason="git and git-annex are required",
@@ -222,3 +218,58 @@ def test_script_without_git_annex_never_fails(repo):
 def test_script_outside_repo_never_fails(tmp_path):
     res = _run_script(str(tmp_path))
     assert res.returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# is_annex_dataset
+# ---------------------------------------------------------------------------
+
+
+@needs_annex
+def test_is_annex_dataset_annex_repo(repo):
+    assert is_annex_dataset(repo) is True
+
+
+@needs_annex
+def test_is_annex_dataset_subdirectory_of_annex_repo(repo):
+    sub = os.path.join(repo, "sub-01", "func")
+    os.makedirs(sub)
+    assert is_annex_dataset(sub) is True
+
+
+@needs_annex
+def test_is_annex_dataset_linked_worktree(repo, tmp_path):
+    _git(repo, "commit", "-q", "--allow-empty", "--no-verify", "-m", "init")
+    wt = str(tmp_path / "wt")
+    _git(repo, "worktree", "add", "-q", wt)
+    assert is_annex_dataset(wt) is True
+
+
+@needs_git
+def test_is_annex_dataset_git_repo_without_annex(tmp_path):
+    r = str(tmp_path / "plain")
+    os.makedirs(r)
+    _git(r, "init", "-q")
+    assert is_annex_dataset(r) is False
+
+
+@needs_git
+def test_is_annex_dataset_not_a_repo(tmp_path):
+    assert is_annex_dataset(str(tmp_path)) is False
+
+
+def test_is_annex_dataset_missing_directory(tmp_path):
+    assert is_annex_dataset(str(tmp_path / "missing")) is False
+
+
+def test_is_annex_dataset_not_a_directory(tmp_path):
+    f = tmp_path / "file.txt"
+    f.write_text("x")
+    assert is_annex_dataset(str(f)) is False
+
+
+@needs_annex
+def test_is_annex_dataset_without_git_on_path(repo, monkeypatch, tmp_path):
+    """No `git` executable: False, no exception."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert is_annex_dataset(repo) is False

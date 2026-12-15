@@ -14,8 +14,8 @@ A human or AI reviewer later "releases" a file by removing the `distribution-res
 
 Corresponds to GitHub issue: https://github.com/ReproNim/reprostim/issues/287
 
-**Status: `reprostim-videos-curation` script implemented and tested; the command, `is_annex_dataset` and `get_installed_scenarios`
-are a stub** (`do_main` raises `NotImplementedError`).
+**Status: the `reprostim-videos-curation` script and `is_annex_dataset` are implemented and tested;
+the command and `get_installed_scenarios` are stubs** (they raise `NotImplementedError`).
 See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
 Everything not stated in the issue is a **proposal**, listed in
 [Open Questions / TODOs](#open-questions--todos).
@@ -229,6 +229,15 @@ non-repository or a missing `git`, and both only read: they never import git-ann
 Naming: `get_*` is the lookup prefix used across the codebase (`check_*` suggests a boolean or a
 status code); "installed" is the term of the command and of its "already installed" message; the
 result holds `Scenario` members, not strings.
+
+Detection rule of `is_annex_dataset`: a single call, `git config --local --get-regexp '^annex\.uuid'`
+in the dataset directory, and the dataset is an annex dataset when its output contains
+`annex.uuid` (`git annex init` writes that key). It runs only `git`, never `git-annex`. Outside a
+git repository `--local` makes git fail with empty output, so no separate repository check is
+needed. A subdirectory of an annex repository and a linked worktree count (the config is shared);
+a plain git repository, a non-repository, a missing path, a file and a missing `git` give `False`
+without an exception. The name `annex` (not `annexed`) follows git-annex vocabulary, where
+"annexed" describes file content.
 
 Detection rule of `get_installed_scenarios`:
 
