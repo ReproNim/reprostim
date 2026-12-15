@@ -14,7 +14,12 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [ ] Verify `git annex metadata` works in `pre-commit` for staged files, incl. `datalad save` /
       `datalad run` (#2)
 - [ ] Decide `bids-inject` check strictness and a way to silence it (#3)
-- [ ] Decide video extension list and whether it is configurable (#4)
+- [x] Token spelling: `REPROSTIM-VIDEOS-CURATION` (plural, matches the scenario name; issue #287
+      writes it singular)
+- [x] Hook logic lives in packaged templates under `assets/bids/hooks/` (default hook, fragment,
+      standalone script), not in Python strings
+- [ ] Decide matched files: video extension list, configurable or not, and whether `*_events.tsv`
+      is marked together with videos and `_scans.tsv` (#4)
 - [ ] Confirm merge-into-existing-hook behavior (#5)
 - [ ] Confirm subdatasets are out of scope for recursion (#6)
 - [ ] Verify annexed-file detection for unlocked files / adjusted branches (#7)
@@ -30,32 +35,51 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## Core logic — `src/reprostim/bids/annex_hooks.py`
 
-- [ ] Scenario registry (`name -> token + script block`), with `videos-curation` /
-      `REPROSTIM-VIDEO-CURATION`
+- [x] `Scenario` `str` enum (`VIDEOS_CURATION = "videos-curation"`) and `TOKEN_VIDEOS_CURATION`
+      (stub)
+- [ ] Scenario registry (`Scenario -> token + fragment template + script template`)
+- [ ] Template loader helper over `importlib.resources` (`assets/bids/hooks/`)
 - [ ] Hooks dir resolution via `git rev-parse --git-path hooks` (worktrees, submodules,
       `core.hooksPath`)
-- [ ] Hook script block for `videos-curation` (POSIX `sh`, self-contained)
+- [ ] Install logic per scenario
+  - [ ] Write the standalone script (missing / older `reprostim-hook-version` / `--force`),
+        atomic, mode `0755`
+  - [ ] No `pre-commit-annex`: create from the default template, then append the fragment
+  - [ ] Existing hook without the block: append the fragment, keep other content
+  - [ ] Identical block: unchanged ("already installed"); different block: replace only the block
+  - [ ] `--force` rewrites the block
+- [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
+- [ ] `check_hook(dataset_home, scenario)` returning `OK` / `MISSING` / `NOT_ANNEX`
+
+## Hook templates — `src/reprostim/assets/bids/hooks/`
+
+- [ ] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean
+- [ ] `pre-commit-annex.videos-curation.fragment` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
+  - [ ] Resolve hooks dir via `git rev-parse --git-path hooks`, not `$0`
+  - [ ] Call the script only if it is an executable file, otherwise warn on stderr
+  - [ ] Never fail the commit
+- [ ] `reprostim-videos-curation` — standalone script, shellcheck-clean, with
+      `# reprostim-hook-version: <N>`
   - [ ] Select newly added paths (`--diff-filter=A`, NUL-separated)
-  - [ ] Match video extensions and `*_scans.tsv`
+  - [ ] Match media extensions, `*_events.tsv` (pending decision #4) and `*_scans.tsv`
   - [ ] Detect annexed files (symlink and unlocked pointer)
   - [ ] Skip files with an existing `distribution-restrictions` value
   - [ ] Set `distribution-restrictions=sensitive-uncurated`
   - [ ] Never block the commit on failure; report on stderr
-- [ ] Install logic: create / append / unchanged / replace outdated block / `--force`
-- [ ] Atomic write, mode `0755`
-- [ ] `check_hook(dataset_home, scenario)` returning `OK` / `MISSING` / `NOT_ANNEX`
+- [ ] Wheel/sdist include the templates (check with a build in `pyproject.toml`)
 
 ## CLI — `src/reprostim/cli/cmd_setup_annex_hooks.py`
 
-- [ ] `-d / --dataset`
-- [ ] `-s / --scenarios` (repeatable, default `videos-curation`)
-- [ ] `-n / --dry-run`
-- [ ] `-f / --force`
-- [ ] `-v / --verbose`
-- [ ] Unknown scenario → usage error listing available ones
+- [x] `-d / --dataset`
+- [x] Command stub registered in `entrypoint.py`, `do_main` raises `NotImplementedError`
+- [x] `-s / --scenarios` (repeatable, default `videos-curation`); literal `click.Choice` values,
+      converted to `Scenario` inside the command, implementation imported lazily
+- [x] `-n / --dry-run`
+- [x] `-f / --force`
+- [x] `-v / --verbose`
+- [x] Unknown scenario → usage error listing available ones
 - [ ] Non-repo / non-annex dataset → non-zero exit code per
       [cli/exit-codes-spec.md](../cli/exit-codes-spec.md)
-- [ ] Register in `entrypoint.py`
 - [ ] Config section `setup_annex_hooks` in the config schema, if options are configurable
       (see [cli/config-spec.md](../cli/config-spec.md))
 

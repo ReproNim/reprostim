@@ -30,13 +30,50 @@ Everything not stated in the issue is a **proposal**, listed in
 
 | Path | Content |
 |---|---|
-| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: scenario registry, hook script blocks, install, `check_hook` |
+| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: `Scenario` enum, scenario registry, install, `check_hook` |
 | `src/reprostim/cli/cmd_setup_annex_hooks.py` | click command `setup-annex-hooks`, thin wrapper over `do_main` |
+| `src/reprostim/assets/bids/hooks/` | Packaged hook templates, see [Hook templates](#hook-templates) |
 | `tests/bids/test_annex_hooks.py` | Unit and integration tests (real temporary git-annex repos) |
+| `tests/cli/test_cmd_setup_annex_hooks.py` | CLI layer tests (`do_main` mocked) |
 
 The module lives in the `bids` package because the first scenario is BIDS-specific
 (`_scans.tsv`, videos injected by `bids-inject`) and `bids-inject` calls `check_hook`.
 The command name is not prefixed with `bids-`: it configures a repository, not BIDS content.
+The templates are read through one helper (like `_get_assets_bids_dir()` in `bids/inject.py`),
+so the folder can be moved if non-BIDS scenarios appear.
+
+---
+
+## Hook templates
+
+Hook logic is not embedded in Python strings. It lives in packaged template files in
+`src/reprostim/assets/bids/hooks/` and is read with `importlib.resources`:
+
+| Template | Installed as | Role |
+|---|---|---|
+| `pre-commit-annex` | `<hooks dir>/pre-commit-annex` | **Default** hook, used only when the target dataset has none: shebang plus a header comment, no logic |
+| `pre-commit-annex.videos-curation.fragment` | block inside `<hooks dir>/pre-commit-annex` | `BEGIN/END REPROSTIM-VIDEOS-CURATION` block that only **calls** the script below |
+| `reprostim-videos-curation` | `<hooks dir>/reprostim-videos-curation` | **Standalone implementation** of the `videos-curation` scenario |
+
+Naming: `<hook name>.<scenario>.fragment` for fragments (one per scenario and hook), and
+`reprostim-<scenario>` for standalone scripts. The standalone script is installed without an
+extension, under the same name as the template.
+
+Rules:
+
+- The default `pre-commit-annex` is generic, it is not scenario-specific. It has a shebang and a
+  comment that the file is partly managed by `reprostim setup-annex-hooks` and that other
+  content may live outside the BEGIN/END blocks.
+- A fragment is installed with the same "append block" step whether the hook file was just
+  created from the default or already existed. There is no separate code path for a fresh file.
+- The standalone script and the default hook have shebangs, so CI shellcheck lints them (its
+  selector matches any tracked file with a shebang at the start of a line). They must be
+  shellcheck-clean. The fragment has no shebang, so it is not linted by itself.
+- The standalone script has a version line, `# reprostim-hook-version: <N>`, so the installer can
+  tell an outdated script from an up-to-date one.
+- Packaging: confirm with a wheel build that the files are included (`pyproject.toml` lists only
+  png and yaml patterns explicitly). `importlib.resources` does not preserve file modes, so the
+  installer sets `0755` explicitly.
 
 ---
 
@@ -54,8 +91,11 @@ reprostim setup-annex-hooks [OPTIONS]
 | `-f / --force` | Replace the scenario block even if it is already present and up to date |
 | `-v / --verbose` | Verbose logging |
 
-Scenarios are a registry `name -> (token, script block)`. Only `videos-curation` exists now;
-unknown names are a usage error listing the available ones. More scenarios (QA parsing output
+Scenarios are the `Scenario` `str` enum of `annex_hooks.py`, with a registry
+`Scenario -> (token, fragment template, script template)`. The click option lists the values
+literally (`click.Choice([...])`, as the other commands do) and the command converts them to
+`Scenario` inside the function; a test asserts the two stay in sync. Only `videos-curation`
+exists now; unknown names are a usage error listing the available ones. More scenarios (QA parsing output
 subdatasets, an incoming dataset of original videos, both uncurated and sensitive by default)
 are expected later and must be a one-entry addition.
 
@@ -67,17 +107,34 @@ initialized, or the hook cannot be written.
 
 ## Scenario `videos-curation`
 
-- **Token:** `REPROSTIM-VIDEO-CURATION` (the marker `bids-inject` checks for).
+- **Token:** `REPROSTIM-VIDEOS-CURATION` (the marker `bids-inject` checks for). Note: issue #287
+  writes it as `REPROSTIM-VIDEO-CURATION` (singular); the plural form was chosen to match the
+  scenario name `videos-curation`, and the issue text is superseded on this point.
 - **Effect:** for every file **newly added** in the commit, set
   `distribution-restrictions=sensitive-uncurated`.
-- **Hook file:** `<git hooks dir>/pre-commit-annex` (see
-  [Open Question #1](#open-questions--todos) on how it gets invoked).
+- **Hook file:** `<git hooks dir>/pre-commit-annex` containing the fragment, which calls
+  `<git hooks dir>/reprostim-videos-curation` (see [Open Question #1](#open-questions--todos)
+  on how `pre-commit-annex` gets invoked).
 
-### Hook logic (POSIX `sh`)
+### Fragment (calls the script)
+
+```text
+# BEGIN REPROSTIM-VIDEOS-CURATION (managed by reprostim setup-annex-hooks)
+...call <hooks dir>/reprostim-videos-curation if it is an executable file,
+   otherwise warn on stderr; never fail the commit...
+# END REPROSTIM-VIDEOS-CURATION
+```
+
+The hooks directory is resolved with `git rev-parse --git-path hooks`, not from `$0`, because the
+hook may be sourced by git-annex's own `pre-commit` hook. The token only appears in the
+fragment, so the `bids-inject` check is a plain substring search of `pre-commit-annex`.
+
+### Script logic (POSIX `sh`, `reprostim-videos-curation`)
 
 For each path from `git diff --cached --name-only --diff-filter=A -z`:
 
-1. **Name match:** a video extension (default `.mkv`, one constant) or `*_scans.tsv`.
+1. **Name match:** a media file (video extension, default `.mkv`, one constant), a
+   `*_events.tsv` file, or a `*_scans.tsv` file (see [Open Question #4](#open-questions--todos)).
 2. **Annexed:** the path is a git-annex symlink (target contains `.git/annex/objects/`) or an
    unlocked pointer file. Plain git-tracked files are skipped.
 3. **Not already marked:** `git annex metadata -g distribution-restrictions -- <path>` is empty.
@@ -91,30 +148,30 @@ A failure to set metadata on one file is reported on stderr but must not block t
 
 The script is self-contained: no `reprostim`, Python or DataLad needed on the machine that commits.
 
-### Hook file format
+### Hook file format and install rules
 
-The scenario lives in a delimited block so several scenarios and foreign hook content can coexist:
+Each scenario lives in a delimited fragment block (`# BEGIN <TOKEN>` … `# END <TOKEN>`) so
+several scenarios and foreign hook content can coexist in `pre-commit-annex`. A hook file created
+from scratch is the packaged default template (it starts with the `/bin/sh` shebang line, not
+repeated here: CI shellcheck selects any tracked file with a shebang at the start of a line, which
+would pull this `.md` into the check).
 
-A hook file created from scratch starts with the `/bin/sh` shebang line, followed by the block
-(the shebang is not repeated here: CI shellcheck selects any tracked file with a shebang at
-the start of a line, which would pull this `.md` into the check):
+Install steps per scenario:
 
-```text
-# BEGIN REPROSTIM-VIDEO-CURATION (installed by reprostim setup-annex-hooks)
-...
-# END REPROSTIM-VIDEO-CURATION
-```
+1. **Script:** write `<hooks dir>/reprostim-<scenario>` (atomic temp file + rename, mode `0755`)
+   when it is missing, has an older `reprostim-hook-version`, or with `--force`. A script with the
+   same version is left alone ("already installed").
+2. **Hook file:**
+   - no `pre-commit-annex`: create it from the default template (mode `0755`), then append the
+     fragment;
+   - file exists without the block: append the fragment, keep existing content;
+   - block already present and identical: do nothing, report "already installed";
+   - block present but different (older version): replace only the block;
+   - `--force`: always rewrite the block.
+3. The hooks directory comes from `git rev-parse --git-path hooks`, which handles worktrees,
+   submodules (`.git` as a file) and `core.hooksPath`. All writes are atomic.
 
-Install rules:
-
-- No hook file: create it with `#!/bin/sh` and the block, mode `0755`.
-- File exists without the block: append the block, keep existing content.
-- Block already present and identical: do nothing, report "already installed".
-- Block present but different (older version): replace only the block.
-- `--force`: always rewrite the block.
-- Writes are atomic (temp file + rename). The hooks directory comes from
-  `git rev-parse --git-path hooks`, which handles worktrees, submodules (`.git` as a file) and
-  `core.hooksPath`.
+Hooks are not versioned with the dataset, so the command must be re-run on each clone.
 
 A user may also satisfy the `bids-inject` check by hand with a no-action hook containing the token
 (for example a comment line), which is the issue's documented escape hatch.
@@ -134,7 +191,7 @@ At the start of `do_main` (not in `--dry-run`), `bids-inject` calls
 
 Warning text (proposal): `new injected videos will not be marked distribution-restrictions=
 sensitive-uncurated: run 'reprostim setup-annex-hooks' in <dataset>, or add a hook containing
-REPROSTIM-VIDEO-CURATION`.
+REPROSTIM-VIDEOS-CURATION`.
 
 The check only reads the hook file (path from `git rev-parse --git-path hooks`) and never imports
 git-annex or DataLad. It never changes the exit code (warning only, see
@@ -147,8 +204,13 @@ git-annex or DataLad. It never changes the exit code (warning only, see
 Tests create real temporary repos (`git init`, `git annex init`) and are skipped when `git` or
 `git-annex` is not installed.
 
-- Install: fresh file, append to a foreign hook, idempotent re-run, replace outdated block,
-  `--force`, `--dry-run`, unknown scenario, non-repo, repo without annex.
+- Templates: all packaged templates exist and are readable via `importlib.resources`; the
+  default and the standalone script pass `shellcheck` when it is available; the fragment
+  contains the token and matching BEGIN/END lines.
+- Install: fresh file (default + fragment), append to a foreign hook, idempotent re-run,
+  replace outdated block, outdated script version, `--force`, `--dry-run`, exec bits set,
+  unknown scenario, non-repo, repo without annex.
+- CLI: choices equal `[s.value for s in Scenario]`.
 - Hook behavior: new `.mkv` and `_scans.tsv` get the field; a plain-git file, a non-matching
   annexed file, a modified file and a file with an existing value do not; mixed commit with all
   of these; commit via `git annex add` + `git commit` and via `datalad save` when available.
@@ -168,8 +230,10 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
    not yet committed files, including under `datalad save` / `datalad run`.
 3. **Check strictness.** `bids-inject` warns only. Decide whether to add a silencing option or
    config key, or an opt-in strict failure.
-4. **Video extensions.** Default `.mkv` only (what ReproStim produces), or also `.mp4`, `.mov`,
-   `.avi`; whether it should be configurable.
+4. **Matched files.** Default video extension `.mkv` only (what ReproStim produces), or also
+   `.mp4`, `.mov`, `.avi`; whether it should be configurable. Whether `*_events.tsv` (QR events
+   written by `bids-qr-inject`) is marked together with videos and `_scans.tsv`, as the module
+   docstring says (the issue lists only videos and `_scans.tsv`).
 5. **Existing hook content.** The spec proposes merging via a delimited block. The alternative
    is to refuse unless `--force`.
 6. **Subdatasets.** Hooks are per repository. Proposed: document that the command must be run in

@@ -17,7 +17,7 @@ from typing import Callable, List
 logger = logging.getLogger(__name__)
 
 # marker token of the "videos-curation" scenario, checked by `bids-inject`
-TOKEN_VIDEO_CURATION: str = "REPROSTIM-VIDEO-CURATION"
+TOKEN_VIDEOS_CURATION: str = "REPROSTIM-VIDEOS-CURATION"
 
 
 class Scenario(str, Enum):
