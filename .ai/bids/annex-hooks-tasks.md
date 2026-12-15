@@ -3,7 +3,8 @@
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
 **Status: partially implemented** — the `reprostim-videos-curation` script is implemented and
-tested; the command (`do_main`), installer and `check_hook` are still a stub. Items marked *(proposal)* come from the spec's own
+tested; the command (`do_main`), the installer, `is_annex_dataset` and
+`get_installed_scenarios` are still stubs. Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ---
@@ -54,7 +55,11 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
   - [ ] Identical block: unchanged ("already installed"); different block: replace only the block
   - [ ] `--force` rewrites the block
 - [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
-- [ ] `check_hook(dataset_home, scenario)` returning `OK` / `MISSING` / `NOT_ANNEX`
+- [x] `is_annex_dataset(dataset_home) -> bool` API stub (raises `NotImplementedError`)
+- [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]` API stub
+- [ ] Implement `is_annex_dataset`: git repo with git-annex initialized, never raises
+- [ ] Implement `get_installed_scenarios`: token substring search in `<hooks dir>/pre-commit-annex`
+      (hooks dir via `git rev-parse --git-path hooks`), empty set when none, never raises
 
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
@@ -93,9 +98,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## `bids-inject` integration
 
-- [ ] Call `check_hook` at the start of `do_main`, skipped for `--dry-run`
-- [ ] Warning with the setup command and the token on `MISSING`
-- [ ] Silent on `OK` / `NOT_ANNEX`
+- [ ] At the start of `do_main`, skipped for `--dry-run`, when generating media:
+      `is_annex_dataset(d) and Scenario.VIDEOS_CURATION not in get_installed_scenarios(d)`
+- [ ] Warning with the setup command and the token when that holds
+- [ ] Silent when installed or when the dataset is not an annex dataset
 - [ ] No change to the exit code
 - [ ] No git-annex / DataLad imports in `bids/inject.py`
 
@@ -116,5 +122,9 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [ ] Hook: plain-git file, non-matching annexed file, modified file, already-marked file
       are not changed
 - [ ] Hook: mixed commit; `git annex add` + `git commit`; `datalad save` when available
-- [ ] `check_hook`: `OK`, `MISSING` (no file / no token), `NOT_ANNEX`, `core.hooksPath`, worktree
-- [ ] `bids-inject`: warning when `MISSING`, none for `OK` / `NOT_ANNEX` / `--dry-run`
+- [x] `is_annex_dataset` / `get_installed_scenarios` stubs raise `NotImplementedError`
+- [ ] `is_annex_dataset`: annex repo, git repo without annex, plain dir, missing dir, no `git`
+- [ ] `get_installed_scenarios`: empty, token present, hand-made token-only hook,
+      `core.hooksPath`, worktree, non-repository
+- [ ] `bids-inject`: warning when annex dataset and scenario not installed, none when installed /
+      non-annex / `--dry-run`

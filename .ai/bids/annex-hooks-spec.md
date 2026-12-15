@@ -14,7 +14,7 @@ A human or AI reviewer later "releases" a file by removing the `distribution-res
 
 Corresponds to GitHub issue: https://github.com/ReproNim/reprostim/issues/287
 
-**Status: `reprostim-videos-curation` script implemented and tested; the command and `check_hook`
+**Status: `reprostim-videos-curation` script implemented and tested; the command, `is_annex_dataset` and `get_installed_scenarios`
 are a stub** (`do_main` raises `NotImplementedError`).
 See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
 Everything not stated in the issue is a **proposal**, listed in
@@ -32,14 +32,14 @@ Everything not stated in the issue is a **proposal**, listed in
 
 | Path | Content |
 |---|---|
-| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: `Scenario` enum, scenario registry, install, `check_hook` |
+| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: `Scenario` enum, scenario registry, install, `is_annex_dataset`, `get_installed_scenarios` |
 | `src/reprostim/cli/cmd_setup_annex_hooks.py` | click command `setup-annex-hooks`, thin wrapper over `do_main` |
 | `src/reprostim/assets/bids/annex_hooks/` | Packaged hook assets (two scripts and one template), see [Hook assets](#hook-assets) |
 | `tests/bids/test_annex_hooks.py` | Unit and integration tests (real temporary git-annex repos) |
 | `tests/cli/test_cmd_setup_annex_hooks.py` | CLI layer tests (`do_main` mocked) |
 
 The module lives in the `bids` package because the first scenario is BIDS-specific
-(`_scans.tsv`, videos injected by `bids-inject`) and `bids-inject` calls `check_hook`.
+(`_scans.tsv`, videos injected by `bids-inject`) and `bids-inject` calls `is_annex_dataset` and `get_installed_scenarios`.
 The command name is not prefixed with `bids-`: it configures a repository, not BIDS content.
 The assets are read through one helper (like `_get_assets_bids_dir()` in `bids/inject.py`),
 so the folder can be moved if non-BIDS scenarios appear.
@@ -216,24 +216,48 @@ A user may also satisfy the `bids-inject` check by hand with a no-action hook co
 
 ---
 
-## `bids-inject` integration
+## Detection API and `bids-inject` integration
 
-At the start of `do_main` (not in `--dry-run`), `bids-inject` calls
-`annex_hooks.check_hook(dataset_home, "videos-curation")`, which returns one of:
+Two small functions in `annex_hooks.py`, both **never raise** for a missing directory, a
+non-repository or a missing `git`, and both only read: they never import git-annex or DataLad.
 
-| Result | Meaning | Behavior |
+| Function | Returns | Meaning |
 |---|---|---|
-| `OK` | Hook file contains the token | silent |
-| `MISSING` | Inside a git-annex repo, no hook file or no token | warning, see below |
-| `NOT_ANNEX` | Not a git repo, or git-annex not initialized, or `git` unavailable | silent (debug log) |
+| `is_annex_dataset(dataset_home)` | `bool` | The dataset is a git repository with git-annex initialized |
+| `get_installed_scenarios(dataset_home)` | `Set[Scenario]` | Scenarios whose token is found in `<hooks dir>/pre-commit-annex`, empty when there is no hook file |
+
+Naming: `get_*` is the lookup prefix used across the codebase (`check_*` suggests a boolean or a
+status code); "installed" is the term of the command and of its "already installed" message; the
+result holds `Scenario` members, not strings.
+
+Detection rule of `get_installed_scenarios`:
+
+- The hooks directory comes from `git rev-parse --git-path hooks`.
+- A scenario is installed when its token (`REPROSTIM-VIDEOS-CURATION`) is a substring of the hook
+  file, so the issue's no-action hook containing only the token counts as installed.
+- It does **not** check that the script exists or is up to date: that is the installer's
+  "already installed / outdated" logic, which compares the block and the script version.
+- If [Open Question #1](#open-questions--todos) shows that the hook is invoked from another file
+  (for example `pre-commit`), the lookup must read the file the installer writes.
+
+An empty set alone cannot tell "not an annex dataset, say nothing" from "annex dataset, hook
+missing, warn", hence the separate `is_annex_dataset`.
+
+`bids-inject`, at the start of `do_main` (not in `--dry-run`, and only when it generates media):
+
+```python
+if is_annex_dataset(d) and Scenario.VIDEOS_CURATION not in get_installed_scenarios(d):
+    warn(...)
+```
 
 Warning text (proposal): `new injected videos will not be marked distribution-restrictions=
 sensitive-uncurated: run 'reprostim setup-annex-hooks' in <dataset>, or add a hook containing
 REPROSTIM-VIDEOS-CURATION`.
 
-The check only reads the hook file (path from `git rev-parse --git-path hooks`) and never imports
-git-annex or DataLad. It never changes the exit code (warning only, see
-[Open Question #3](#open-questions--todos)).
+The check never changes the exit code (warning only, see
+[Open Question #3](#open-questions--todos)). `bids-inject` imports only these two functions. If a
+second caller appears, a wrapper such as `warn_if_missing(dataset_home, scenario, out_func)` can
+hide the two calls.
 
 ---
 
@@ -254,9 +278,12 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
 - Hook behavior: new `.mkv` and `_scans.tsv` get the field; a plain-git file, a non-matching
   annexed file, a modified file and a file with an existing value do not; mixed commit with all
   of these; commit via `git annex add` + `git commit` and via `datalad save` when available.
-- `check_hook`: `OK`, `MISSING` (no file, no token), `NOT_ANNEX`, `core.hooksPath` and worktree
-  layouts.
-- `bids-inject`: warning present when `MISSING`, absent for `OK` / `NOT_ANNEX` / `--dry-run`.
+- `is_annex_dataset`: git repo with annex, git repo without annex, plain directory, missing
+  directory, no `git` on PATH.
+- `get_installed_scenarios`: empty (no hook file, other hook content), token present, hand-made
+  hook with only the token, `core.hooksPath` and worktree layouts, non-repository.
+- `bids-inject`: warning when annex dataset and scenario not installed; none when installed, for
+  a non-annex dataset, and with `--dry-run`.
 
 ---
 

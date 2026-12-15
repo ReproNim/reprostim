@@ -12,7 +12,13 @@ from importlib.resources import files
 
 import pytest
 
-from reprostim.bids.annex_hooks import TOKEN_VIDEOS_CURATION, Scenario, do_main
+from reprostim.bids.annex_hooks import (
+    TOKEN_VIDEOS_CURATION,
+    Scenario,
+    do_main,
+    get_installed_scenarios,
+    is_annex_dataset,
+)
 
 
 def test_scenario_values():
@@ -35,6 +41,16 @@ def test_token_video_curation():
 def test_do_main_not_implemented(tmp_path):
     with pytest.raises(NotImplementedError):
         do_main(str(tmp_path), [Scenario.VIDEOS_CURATION])
+
+
+def test_is_annex_dataset_not_implemented(tmp_path):
+    with pytest.raises(NotImplementedError):
+        is_annex_dataset(str(tmp_path))
+
+
+def test_get_installed_scenarios_not_implemented(tmp_path):
+    with pytest.raises(NotImplementedError):
+        get_installed_scenarios(str(tmp_path))
 
 
 # ---------------------------------------------------------------------------

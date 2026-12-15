@@ -11,7 +11,7 @@ is installed.
 
 import logging
 from enum import Enum
-from typing import Callable, List
+from typing import Callable, List, Set
 
 # initialize the logger
 logger = logging.getLogger(__name__)
@@ -25,6 +25,28 @@ class Scenario(str, Enum):
 
     # mark new videos, events and _scans.tsv files as sensitive-uncurated
     VIDEOS_CURATION = "videos-curation"
+
+
+def is_annex_dataset(dataset_home: str) -> bool:
+    """Tell whether the dataset is a git repository with git-annex initialized.
+
+    :param dataset_home: Dataset (git repo) home directory.
+    :return: ``True`` for an initialized git-annex repository.
+    :raises NotImplementedError: Always, until the logic is implemented.
+    """
+    raise NotImplementedError("is_annex_dataset is not implemented yet (issue #287)")
+
+
+def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
+    """Return the git annex hook scenarios installed in the dataset.
+
+    :param dataset_home: Dataset (git repo) home directory.
+    :return: Set of installed scenarios, empty when none.
+    :raises NotImplementedError: Always, until the logic is implemented.
+    """
+    raise NotImplementedError(
+        "get_installed_scenarios is not implemented yet (issue #287)"
+    )
 
 
 def do_main(
