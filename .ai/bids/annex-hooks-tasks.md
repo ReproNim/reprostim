@@ -2,7 +2,8 @@
 
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
-**Status: stub** — command stub and hook template placeholders exist, the logic is not implemented. Items marked *(proposal)* come from the spec's own
+**Status: partially implemented** — the `reprostim-videos-curation` script is implemented and
+tested; the command (`do_main`), installer and `check_hook` are still a stub. Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ---
@@ -11,13 +12,17 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 - [ ] Verify how `pre-commit-annex` is invoked by git-annex / DataLad; decide if `pre-commit` must
       be touched too (spec Open Question #1)
-- [ ] Verify `git annex metadata` works in `pre-commit` for staged files, incl. `datalad save` /
-      `datalad run` (#2)
+- [x] Verify `git annex metadata` works in `pre-commit` for staged files (locked and unlocked, real
+      `git commit`, git-annex 10.20261113) (#2)
+- [ ] Verify the same under `datalad save` / `datalad run` (#2)
 - [ ] Decide `bids-inject` check strictness and a way to silence it (#3)
 - [x] Token spelling: `REPROSTIM-VIDEOS-CURATION` (plural, matches the scenario name; issue #287
       writes it singular)
-- [x] Hook logic lives in packaged templates under `assets/bids/hooks/` (default hook, fragment,
-      standalone script), not in Python strings
+- [x] Hook logic lives in packaged assets under `assets/bids/annex_hooks/` (default hook script,
+      `.template`, standalone script), not in Python strings
+- [x] Assets folder: `assets/bids/annex_hooks/` (was `assets/bids/hooks/`), mirrors the module name
+- [x] Template suffix: `.template` (was `.fragment`); `.patch` rejected (looks like a diff);
+      installer API to use `patch_*` names, see spec "Hook assets"
 - [ ] Decide matched files: video extension list, configurable or not, and whether `*_events.tsv`
       is marked together with videos and `_scans.tsv` (#4)
 - [ ] Confirm merge-into-existing-hook behavior (#5)
@@ -37,38 +42,39 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 - [x] `Scenario` `str` enum (`VIDEOS_CURATION = "videos-curation"`) and `TOKEN_VIDEOS_CURATION`
       (stub)
-- [ ] Scenario registry (`Scenario -> token + fragment template + script template`)
-- [ ] Template loader helper over `importlib.resources` (`assets/bids/hooks/`)
+- [ ] Scenario registry (`Scenario -> token + template + script`)
+- [ ] Asset loader helper over `importlib.resources` (`assets/bids/annex_hooks/`)
 - [ ] Hooks dir resolution via `git rev-parse --git-path hooks` (worktrees, submodules,
       `core.hooksPath`)
 - [ ] Install logic per scenario
   - [ ] Write the standalone script (missing / older `reprostim-hook-version` / `--force`),
         atomic, mode `0755`
-  - [ ] No `pre-commit-annex`: create from the default template, then append the fragment
-  - [ ] Existing hook without the block: append the fragment, keep other content
+  - [ ] No `pre-commit-annex`: copy the default hook, then patch in the template
+  - [ ] Existing hook without the block: patch in (append) the template, keep other content
   - [ ] Identical block: unchanged ("already installed"); different block: replace only the block
   - [ ] `--force` rewrites the block
 - [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
 - [ ] `check_hook(dataset_home, scenario)` returning `OK` / `MISSING` / `NOT_ANNEX`
 
-## Hook templates — `src/reprostim/assets/bids/hooks/`
+## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
 - [x] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean
-- [x] `pre-commit-annex.videos-curation.fragment` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
-      (suffix `.fragment` confirmed, see spec "Hook templates")
+- [x] `pre-commit-annex.videos-curation.template` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
+      (renamed from `.fragment`, see spec "Hook assets"; inserted verbatim, no substitution yet)
   - [x] Resolve hooks dir via `git rev-parse --git-path hooks`, not `$0`
-  - [x] Call the script only if it is an executable file, otherwise warn on stderr
+  - [x] Single-command template: call the script, `|| echo ... >&2` when it fails or is missing
   - [x] Never fail the commit
   - [ ] Re-check the call once Open Question #1 (how `pre-commit-annex` is invoked) is answered
-- [ ] `reprostim-videos-curation` — standalone script, shellcheck-clean, with
-      `# reprostim-hook-version: <N>` (placeholder exists: version `0`, does nothing, `exit 0`)
-  - [ ] Select newly added paths (`--diff-filter=A`, NUL-separated)
-  - [ ] Match media extensions, `*_events.tsv` (pending decision #4) and `*_scans.tsv`
-  - [ ] Detect annexed files (symlink and unlocked pointer)
-  - [ ] Skip files with an existing `distribution-restrictions` value
-  - [ ] Set `distribution-restrictions=sensitive-uncurated`
-  - [ ] Never block the commit on failure; report on stderr
-- [ ] Wheel/sdist include the templates (check with a build in `pyproject.toml`)
+- [x] `reprostim-videos-curation` — standalone script, shellcheck-clean, with
+      `# reprostim-hook-version: 1`
+  - [x] Select newly added paths (`--diff-filter=A`, NUL-separated names turned into lines)
+  - [x] Match `*_audio.*`, `*_video.*`, `*_audiovideo.*` (also with ReproIn suffix, not `.json`),
+        `*_events.tsv` / `*_events__*.tsv` and `*_scans.tsv` (extension list / events: decision #4)
+  - [x] Detect annexed files (locked symlink and unlocked pointer file)
+  - [x] Skip files with an existing `distribution-restrictions` value
+  - [x] Set `distribution-restrictions=sensitive-uncurated`
+  - [x] Never block the commit on failure; report on stderr (also without git-annex / outside a repo)
+- [ ] Wheel/sdist include the assets (check with a build in `pyproject.toml`)
 
 ## CLI — `src/reprostim/cli/cmd_setup_annex_hooks.py`
 
@@ -95,10 +101,13 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## Tests — `tests/bids/test_annex_hooks.py`
 
-- [ ] Templates: all three exist and are readable via `importlib.resources`
-- [ ] Templates: default hook and standalone script pass `shellcheck`; the fragment passes
+- [ ] Assets: all three exist and are readable via `importlib.resources`
+- [ ] Assets: default hook and standalone script pass `shellcheck`; the template passes
       `shellcheck -s sh` (CI does not lint it, no shebang); skipped when `shellcheck` is missing
-- [ ] Fragment: composed with the default hook, exits `0` with the script present, missing and
+- [x] Script: new files marked / other annexed, plain-git, modified and pre-marked files left alone;
+      unlocked file; real `git commit` pre-commit hook; no git-annex; outside a repo
+      (`tests/bids/test_annex_hooks.py`, skipped without git and git-annex)
+- [ ] Template: composed with the default hook, exits `0` with the script present, missing and
       not executable (warns on stderr when missing)
 - [ ] Skip when `git` / `git-annex` unavailable
 - [ ] Install: fresh, append to foreign hook, idempotent, replace outdated, `--force`,

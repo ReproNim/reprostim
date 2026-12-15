@@ -5,6 +5,11 @@
 """Tests for ``reprostim.bids.annex_hooks`` (stub: only the public API
 surface is covered until the logic is implemented, issue #287)."""
 
+import os
+import shutil
+import subprocess
+from importlib.resources import files
+
 import pytest
 
 from reprostim.bids.annex_hooks import TOKEN_VIDEOS_CURATION, Scenario, do_main
@@ -30,3 +35,174 @@ def test_token_video_curation():
 def test_do_main_not_implemented(tmp_path):
     with pytest.raises(NotImplementedError):
         do_main(str(tmp_path), [Scenario.VIDEOS_CURATION])
+
+
+# ---------------------------------------------------------------------------
+# reprostim-videos-curation script, run in real temporary git-annex repos.
+# git-annex is slow to start, so the repo is initialized once and copied, and
+# each test covers several files.
+# ---------------------------------------------------------------------------
+
+FIELD = "distribution-restrictions"
+VALUE = "sensitive-uncurated"
+
+SCRIPT = str(
+    files("reprostim") / "assets" / "bids" / "annex_hooks" / "reprostim-videos-curation"
+)
+
+needs_annex = pytest.mark.skipif(
+    shutil.which("git") is None or shutil.which("git-annex") is None,
+    reason="git and git-annex are required",
+)
+
+# new annexed files that must be marked
+MARKED = [
+    "sub-01/ses-01/sub-01_ses-01_recording-reprostim_audiovideo.mkv",
+    "sub-01/sub-01_recording-reprostim_video__dup-01.mkv",
+    "sub-01/sub-01_recording-reprostim_audio.mkv",
+    "sub-01/sub-01_recording-reprostim_events.tsv",
+    "sub-01/sub-01_recording-reprostim_events__dup-01.tsv",
+    "sub-01/sub-01_ses-01_scans.tsv",
+]
+
+# new annexed files that must be left alone
+IGNORED = [
+    "sub-01/sub-01_recording-reprostim_audiovideo.json",  # sidecar
+    "sub-01/sub-01_recording-reprostim_video.json",
+    "sub-01/sub-01_task-x_bold.nii.gz",
+    "sub-01/sub-01_events.json",
+    "sub-01/sub-01_scans.json",
+    "notes.mkv",
+    "participants.tsv",
+]
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    )
+
+
+def _run_script(repo, env=None):
+    return subprocess.run(
+        ["sh", SCRIPT], cwd=repo, capture_output=True, text=True, env=env
+    )
+
+
+def _meta(repo, path):
+    return _git(repo, "annex", "metadata", "-g", FIELD, "--", path).stdout.strip()
+
+
+def _write(repo, path):
+    full = os.path.join(repo, path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(f"content of {path} {os.urandom(4).hex()}\n")
+
+
+def _annex_add(repo, *paths):
+    for p in paths:
+        _write(repo, p)
+    _git(repo, "annex", "add", "--", *paths)
+
+
+@pytest.fixture(scope="session")
+def repo_template(tmp_path_factory):
+    r = str(tmp_path_factory.mktemp("annex-template") / "ds")
+    os.makedirs(r)
+    _git(r, "init", "-q")
+    _git(r, "config", "user.name", "Test")
+    _git(r, "config", "user.email", "test@example.com")
+    _git(r, "annex", "init", "-q", "test")
+    return r
+
+
+@pytest.fixture
+def repo(repo_template, tmp_path):
+    r = str(tmp_path / "ds")
+    shutil.copytree(repo_template, r, symlinks=True)
+    return r
+
+
+@needs_annex
+def test_script_marks_only_new_target_files(repo):
+    _annex_add(repo, *MARKED, *IGNORED)
+    # matching name, but plain git (not annexed)
+    plain = "sub-02/sub-02_scans.tsv"
+    _write(repo, plain)
+    _git(repo, "-c", "annex.largefiles=nothing", "add", "--", plain)
+
+    res = _run_script(repo)
+    assert res.returncode == 0, res.stderr
+    assert res.stderr == ""
+    for p in MARKED:
+        assert _meta(repo, p) == VALUE, p
+        assert p in res.stdout
+    for p in IGNORED:
+        assert _meta(repo, p) == "", p
+        assert p not in res.stdout
+    assert plain not in res.stdout
+
+
+@needs_annex
+def test_script_keeps_existing_value_and_ignores_modified(repo):
+    kept = "sub-01/sub-01_recording-reprostim_video.mkv"
+    modified = "sub-01/sub-01_recording-reprostim_audio.mkv"
+
+    # committed earlier without metadata, then modified: not a new file
+    _annex_add(repo, modified)
+    _git(repo, "commit", "-q", "-m", "add", "--no-verify")
+    os.remove(os.path.join(repo, modified))
+    _annex_add(repo, modified)
+
+    # new file with a value set before, e.g. by a reviewer
+    _annex_add(repo, kept)
+    _git(repo, "annex", "metadata", "-s", f"{FIELD}=released", "--", kept)
+
+    res = _run_script(repo)
+    assert res.returncode == 0, res.stderr
+    assert _meta(repo, kept) == "released"
+    assert _meta(repo, modified) == ""
+
+
+@needs_annex
+def test_script_marks_unlocked_file(repo):
+    path = "sub-01/sub-01_recording-reprostim_video.mkv"
+    _annex_add(repo, path)
+    _git(repo, "annex", "unlock", "--", path)
+    assert not os.path.islink(os.path.join(repo, path))
+    res = _run_script(repo)
+    assert res.returncode == 0, res.stderr
+    assert _meta(repo, path) == VALUE
+
+
+@needs_annex
+def test_script_works_as_pre_commit_hook(repo):
+    """Metadata is set from inside the pre-commit hook of a real commit."""
+    hook = os.path.join(repo, ".git", "hooks", "pre-commit")
+    with open(hook, "a") as f:
+        f.write(f'\nsh "{SCRIPT}"\n')
+    path = "sub-01/sub-01_recording-reprostim_audiovideo.mkv"
+    _annex_add(repo, path)
+    res = _git(repo, "commit", "-q", "-m", "add video")
+    # git shows hook output on stderr
+    assert VALUE in res.stderr
+    assert _meta(repo, path) == VALUE
+
+
+@needs_annex
+def test_script_without_git_annex_never_fails(repo):
+    """No git-annex on PATH: a warning, exit code 0, nothing marked."""
+    if shutil.which("git-annex", path="/usr/bin:/bin"):
+        pytest.skip("git-annex is in the system PATH")
+    path = "sub-01/sub-01_recording-reprostim_video.mkv"
+    _annex_add(repo, path)
+    res = _run_script(repo, env=dict(os.environ, PATH="/usr/bin:/bin"))
+    assert res.returncode == 0
+    assert "git-annex not found" in res.stderr
+    assert _meta(repo, path) == ""
+
+
+def test_script_outside_repo_never_fails(tmp_path):
+    res = _run_script(str(tmp_path))
+    assert res.returncode == 0
