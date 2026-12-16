@@ -3,8 +3,8 @@
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
 **Status: partially implemented** — the `reprostim-videos-curation` script is implemented and
-tested, and so is `is_annex_dataset`; the command (`do_main`), the installer and
-`get_installed_scenarios` are still stubs. Items marked *(proposal)* come from the spec's own
+tested, and so are `is_annex_dataset` and `get_installed_scenarios`; the command (`do_main`) and
+the installer are still stubs. Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ---
@@ -43,10 +43,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 - [x] `Scenario` `str` enum (`VIDEOS_CURATION = "videos-curation"`) and `TOKEN_VIDEOS_CURATION`
       (stub)
-- [ ] Scenario registry (`Scenario -> token + template + script`)
+- [ ] Scenario registry (`Scenario -> token + template + script`), needed by the installer; then
+      `get_installed_scenarios` loops over it (today: a plain `if` for `videos-curation`)
 - [ ] Asset loader helper over `importlib.resources` (`assets/bids/annex_hooks/`)
-- [ ] Hooks dir resolution via `git rev-parse --git-path hooks` (worktrees, submodules,
-      `core.hooksPath`)
+- [x] Hooks dir resolution: `get_git_hooks_path` (worktrees, submodules, `core.hooksPath`)
 - [ ] Install logic per scenario
   - [ ] Write the standalone script (missing / older `reprostim-hook-version` / `--force`),
         atomic, mode `0755`
@@ -56,11 +56,14 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
   - [ ] `--force` rewrites the block
 - [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
 - [x] `is_annex_dataset(dataset_home) -> bool`
-- [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]` API stub
+- [x] `get_git_hooks_path(dataset_home, hook_name=None) -> Optional[str]` — absolute hooks dir or
+      hook file path via `git rev-parse --git-path hooks`; `None` when unresolved; never raises
+- [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]`
 - [x] Implement `is_annex_dataset`: one call, `git config --local --get-regexp '^annex\.uuid'`,
       true when the output contains `annex.uuid`; never raises
-- [ ] Implement `get_installed_scenarios`: token substring search in `<hooks dir>/pre-commit-annex`
-      (hooks dir via `git rev-parse --git-path hooks`), empty set when none, never raises
+- [x] Implement `get_installed_scenarios`: hook path via `get_git_hooks_path`; installed when both `# BEGIN <TOKEN>` and `# END <TOKEN>` comment
+      lines exist; empty set otherwise; never raises
+  - [x] `_has_line(text, marker)` module-private helper, takes the whole marker (`BEGIN <TOKEN>`)
 
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
@@ -123,10 +126,15 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [ ] Hook: plain-git file, non-matching annexed file, modified file, already-marked file
       are not changed
 - [ ] Hook: mixed commit; `git annex add` + `git commit`; `datalad save` when available
-- [x] `get_installed_scenarios` stub raises `NotImplementedError`
 - [x] `is_annex_dataset`: annex repo, subdirectory, linked worktree, git repo without annex, plain
       dir, missing dir, file path, no `git` on PATH
-- [ ] `get_installed_scenarios`: empty, token present, hand-made token-only hook,
-      `core.hooksPath`, worktree, non-repository
+- [x] `get_git_hooks_path`: dir and hook file path, empty name, subdirectory, `core.hooksPath`,
+      linked worktree, non-repository, missing directory, no `git`
+- [x] `_has_line`: found / not found cases (indent, no space after `#`, longer token, `echo`
+      line, trailing comment, case, two spaces), marker matched literally
+- [x] `get_installed_scenarios`: no hook, foreign hook, only BEGIN / only END, token outside the
+      marker lines, longer or different token, markers inside `echo`, packaged default + template,
+      hand-made marker lines, subdirectory, `core.hooksPath`, linked worktree, non-repository,
+      missing directory, no `git`, hook path is a directory
 - [ ] `bids-inject`: warning when annex dataset and scenario not installed, none when installed /
       non-annex / `--dry-run`

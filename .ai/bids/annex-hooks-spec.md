@@ -14,8 +14,9 @@ A human or AI reviewer later "releases" a file by removing the `distribution-res
 
 Corresponds to GitHub issue: https://github.com/ReproNim/reprostim/issues/287
 
-**Status: the `reprostim-videos-curation` script and `is_annex_dataset` are implemented and tested;
-the command and `get_installed_scenarios` are stubs** (they raise `NotImplementedError`).
+**Status: the `reprostim-videos-curation` script, `is_annex_dataset` and
+`get_installed_scenarios` are implemented and tested; the command (`do_main`) is a stub**
+(it raises `NotImplementedError`).
 See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
 Everything not stated in the issue is a **proposal**, listed in
 [Open Questions / TODOs](#open-questions--todos).
@@ -32,7 +33,7 @@ Everything not stated in the issue is a **proposal**, listed in
 
 | Path | Content |
 |---|---|
-| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: `Scenario` enum, scenario registry, install, `is_annex_dataset`, `get_installed_scenarios` |
+| `src/reprostim/bids/annex_hooks.py` | Logic, no click dependency: `Scenario` enum, install (with a scenario registry, to be added), `is_annex_dataset`, `get_git_hooks_path`, `get_installed_scenarios` |
 | `src/reprostim/cli/cmd_setup_annex_hooks.py` | click command `setup-annex-hooks`, thin wrapper over `do_main` |
 | `src/reprostim/assets/bids/annex_hooks/` | Packaged hook assets (two scripts and one template), see [Hook assets](#hook-assets) |
 | `tests/bids/test_annex_hooks.py` | Unit and integration tests (real temporary git-annex repos) |
@@ -120,8 +121,10 @@ reprostim setup-annex-hooks [OPTIONS]
 | `-f / --force` | Replace the scenario block even if it is already present and up to date |
 | `-v / --verbose` | Verbose logging |
 
-Scenarios are the `Scenario` `str` enum of `annex_hooks.py`, with a registry
-`Scenario -> (token, template, script)`. The click option lists the values
+Scenarios are the `Scenario` `str` enum of `annex_hooks.py`. The installer will need a registry
+`Scenario -> (token, template, script)` (not written yet, see the tasks). Until it exists,
+`get_installed_scenarios` tests the marker lines of `videos-curation` with a plain `if`; when a
+second scenario is added, that `if` becomes a loop over the registry. The click option lists the values
 literally (`click.Choice([...])`, as the other commands do) and the command converts them to
 `Scenario` inside the function; a test asserts the two stay in sync. Only `videos-curation`
 exists now; unknown names are a usage error listing the available ones. More scenarios (QA parsing output
@@ -159,8 +162,8 @@ only prints a message (the shell adds its own error for a missing or non-executa
 hook uses `set -e`.
 
 The hooks directory is resolved with `git rev-parse --git-path hooks`, not from `$0`, because the
-hook may be sourced by git-annex's own `pre-commit` hook. The token only appears in the
-template block, so the `bids-inject` check is a plain substring search of `pre-commit-annex`.
+hook may be sourced by git-annex's own `pre-commit` hook. The `BEGIN`/`END` lines of the block are
+what `get_installed_scenarios` (and so the `bids-inject` check) looks for in `pre-commit-annex`.
 
 ### Script logic (POSIX `sh`, `reprostim-videos-curation`)
 
@@ -211,24 +214,37 @@ Install steps per scenario:
 
 Hooks are not versioned with the dataset, so the command must be re-run on each clone.
 
-A user may also satisfy the `bids-inject` check by hand with a no-action hook containing the token
-(for example a comment line), which is the issue's documented escape hatch.
+A user may also satisfy the `bids-inject` check by hand with a no-action hook containing the two
+marker comment lines `# BEGIN REPROSTIM-VIDEOS-CURATION` and `# END REPROSTIM-VIDEOS-CURATION`, which
+is the issue's documented escape hatch (the issue says "a token"; both marker lines are required
+here so that a stray mention of the token is not taken for an installation).
 
 ---
 
 ## Detection API and `bids-inject` integration
 
-Two small functions in `annex_hooks.py`, both **never raise** for a missing directory, a
+Three small functions in `annex_hooks.py`, all **never raise** for a missing directory, a
 non-repository or a missing `git`, and both only read: they never import git-annex or DataLad.
 
 | Function | Returns | Meaning |
 |---|---|---|
 | `is_annex_dataset(dataset_home)` | `bool` | The dataset is a git repository with git-annex initialized |
-| `get_installed_scenarios(dataset_home)` | `Set[Scenario]` | Scenarios whose token is found in `<hooks dir>/pre-commit-annex`, empty when there is no hook file |
+| `get_git_hooks_path(git_home, hook_name=None)` | `Optional[str]` | Absolute path of the git hooks directory, or of the hook file `hook_name` inside it; `None` when it cannot be resolved (not a repository, missing directory, no `git`) |
+| `get_installed_scenarios(dataset_home)` | `Set[Scenario]` | Scenarios whose `BEGIN`/`END` marker lines are found in `<hooks dir>/pre-commit-annex`, empty when there is no hook file |
 
 Naming: `get_*` is the lookup prefix used across the codebase (`check_*` suggests a boolean or a
 status code); "installed" is the term of the command and of its "already installed" message; the
 result holds `Scenario` members, not strings.
+
+### Hooks path
+
+`get_git_hooks_path` is the one place that knows where hooks live; the installer, the detection
+and the tests use it. It runs `git rev-parse --git-path hooks` in the dataset directory and joins
+the result with the dataset directory (git prints it relative to its working directory), so it
+returns an absolute path. `hook_name` is optional: not specified (or empty) gives the directory,
+otherwise the directory joined with the name. Git resolves a subdirectory of the repository, a
+linked worktree (shared hooks), a submodule (`.git` is a file) and `core.hooksPath`; the hook file
+does not have to exist and nothing is created. Name: `path`, not `dir`, because it can return a file.
 
 Detection rule of `is_annex_dataset`: a single call, `git config --local --get-regexp '^annex\.uuid'`
 in the dataset directory, and the dataset is an annex dataset when its output contains
@@ -241,9 +257,17 @@ without an exception. The name `annex` (not `annexed`) follows git-annex vocabul
 
 Detection rule of `get_installed_scenarios`:
 
-- The hooks directory comes from `git rev-parse --git-path hooks`.
-- A scenario is installed when its token (`REPROSTIM-VIDEOS-CURATION`) is a substring of the hook
-  file, so the issue's no-action hook containing only the token counts as installed.
+- The hook path is `get_git_hooks_path(dataset_home, "pre-commit-annex")` (its parameter is called
+  `git_home`, the root of any git repository, not necessarily a dataset), `None` gives an empty
+  set. See [Hooks path](#hooks-path).
+- A scenario is installed when the file has **both** a `# BEGIN <TOKEN>` and a `# END <TOKEN>`
+  comment line (`REPROSTIM-VIDEOS-CURATION` for `videos-curation`). The match is per line, leading
+  whitespace and spaces after `#` are allowed, the token must end there (a longer token such as
+  `…-CURATION-X` does not match), and a line that only mentions the token, or has just one of the
+  two markers, does not count. A hand-made hook with just the two comment lines counts as installed.
+  The line test is the module-private pure function `_has_line(text, marker)`, called with the
+  whole marker text as is (`BEGIN <TOKEN>` and `END <TOKEN>`); the marker is matched literally
+  (it is escaped, single spaces, case sensitive), not as a regular expression.
 - It does **not** check that the script exists or is up to date: that is the installer's
   "already installed / outdated" logic, which compares the block and the script version.
 - If [Open Question #1](#open-questions--todos) shows that the hook is invoked from another file
@@ -289,8 +313,14 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
   of these; commit via `git annex add` + `git commit` and via `datalad save` when available.
 - `is_annex_dataset`: git repo with annex, git repo without annex, plain directory, missing
   directory, no `git` on PATH.
-- `get_installed_scenarios`: empty (no hook file, other hook content), token present, hand-made
-  hook with only the token, `core.hooksPath` and worktree layouts, non-repository.
+- `get_git_hooks_path`: directory and hook file path (absolute, file not required to exist), empty
+  `hook_name`, subdirectory, `core.hooksPath`, linked worktree, non-repository, missing directory,
+  no `git` on PATH.
+- `get_installed_scenarios`: empty (no hook file, other hook content, only BEGIN or only END,
+  token outside the marker lines, a longer or different token, markers inside `echo`), packaged
+  default hook plus template, hand-made hook with only the marker lines, foreign hook around the
+  block, subdirectory, `core.hooksPath`, linked worktree, non-repository, missing directory, no
+  `git` on PATH, hook path being a directory.
 - `bids-inject`: warning when annex dataset and scenario not installed; none when installed, for
   a non-annex dataset, and with `--dry-run`.
 

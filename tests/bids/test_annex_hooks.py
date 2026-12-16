@@ -15,7 +15,9 @@ import pytest
 from reprostim.bids.annex_hooks import (
     TOKEN_VIDEOS_CURATION,
     Scenario,
+    _has_line,
     do_main,
+    get_git_hooks_path,
     get_installed_scenarios,
     is_annex_dataset,
 )
@@ -41,11 +43,6 @@ def test_token_video_curation():
 def test_do_main_not_implemented(tmp_path):
     with pytest.raises(NotImplementedError):
         do_main(str(tmp_path), [Scenario.VIDEOS_CURATION])
-
-
-def test_get_installed_scenarios_not_implemented(tmp_path):
-    with pytest.raises(NotImplementedError):
-        get_installed_scenarios(str(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -273,3 +270,254 @@ def test_is_annex_dataset_without_git_on_path(repo, monkeypatch, tmp_path):
     """No `git` executable: False, no exception."""
     monkeypatch.setenv("PATH", str(tmp_path))
     assert is_annex_dataset(repo) is False
+
+
+# ---------------------------------------------------------------------------
+# get_installed_scenarios (git only, no git-annex needed)
+# ---------------------------------------------------------------------------
+
+ASSETS_DIR = files("reprostim") / "assets" / "bids" / "annex_hooks"
+BEGIN_LINE = f"# BEGIN {TOKEN_VIDEOS_CURATION} (managed)\n"
+END_LINE = f"# END {TOKEN_VIDEOS_CURATION}\n"
+
+
+@pytest.fixture
+def git_repo(tmp_path):
+    r = str(tmp_path / "plain")
+    os.makedirs(r)
+    _git(r, "init", "-q")
+    return r
+
+
+def _write_hook(repo, text):
+    hook = os.path.join(repo, ".git", "hooks", "pre-commit-annex")
+    with open(hook, "w") as f:
+        f.write(text)
+    return hook
+
+
+@needs_git
+def test_installed_no_hook_file(git_repo):
+    assert get_installed_scenarios(git_repo) == set()
+
+
+@needs_git
+def test_installed_packaged_assets(git_repo):
+    """The default hook with the template patched in is detected."""
+    text = (ASSETS_DIR / "pre-commit-annex").read_text()
+    text += (ASSETS_DIR / "pre-commit-annex.videos-curation.template").read_text()
+    _write_hook(git_repo, text)
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_hand_made_marker_lines(git_repo):
+    """A no-action hook with just the BEGIN/END comment lines counts."""
+    _write_hook(git_repo, "#!/bin/sh\n" + BEGIN_LINE + END_LINE)
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_foreign_hook_around_block(git_repo):
+    _write_hook(
+        git_repo, "#!/bin/sh\necho before\n" + BEGIN_LINE + END_LINE + "echo after\n"
+    )
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "#!/bin/sh\necho foreign hook\n",
+        "#!/bin/sh\n" + BEGIN_LINE,  # no END
+        "#!/bin/sh\n" + END_LINE,  # no BEGIN
+        f"#!/bin/sh\necho {TOKEN_VIDEOS_CURATION}\n",  # token outside markers
+        f"#!/bin/sh\n# {TOKEN_VIDEOS_CURATION}\n",  # no BEGIN/END words
+        (
+            f"#!/bin/sh\n# BEGIN {TOKEN_VIDEOS_CURATION}-X\n"
+            f"# END {TOKEN_VIDEOS_CURATION}-X\n"
+        ),
+        "#!/bin/sh\n# BEGIN REPROSTIM-OTHER\n# END REPROSTIM-OTHER\n",
+        (
+            f"#!/bin/sh\necho '# BEGIN {TOKEN_VIDEOS_CURATION}'\n"
+            f"echo '# END {TOKEN_VIDEOS_CURATION}'\n"
+        ),
+    ],
+)
+def test_not_installed(git_repo, text):
+    _write_hook(git_repo, text)
+    assert get_installed_scenarios(git_repo) == set()
+
+
+@needs_git
+def test_installed_hook_is_a_directory(git_repo):
+    os.makedirs(os.path.join(git_repo, ".git", "hooks", "pre-commit-annex"))
+    assert get_installed_scenarios(git_repo) == set()
+
+
+@needs_git
+def test_installed_from_subdirectory(git_repo):
+    _write_hook(git_repo, BEGIN_LINE + END_LINE)
+    sub = os.path.join(git_repo, "sub-01", "func")
+    os.makedirs(sub)
+    assert get_installed_scenarios(sub) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_core_hooks_path(git_repo, tmp_path):
+    custom = tmp_path / "custom-hooks"
+    custom.mkdir()
+    (custom / "pre-commit-annex").write_text(BEGIN_LINE + END_LINE)
+    _git(git_repo, "config", "core.hooksPath", str(custom))
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_linked_worktree(git_repo, tmp_path):
+    """Hooks are shared by linked worktrees."""
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "init", "--no-verify")
+    _write_hook(git_repo, BEGIN_LINE + END_LINE)
+    wt = str(tmp_path / "wt")
+    _git(git_repo, "worktree", "add", "-q", wt)
+    assert get_installed_scenarios(wt) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_not_a_repo(tmp_path):
+    assert get_installed_scenarios(str(tmp_path)) == set()
+
+
+def test_installed_missing_directory(tmp_path):
+    assert get_installed_scenarios(str(tmp_path / "missing")) == set()
+
+
+def test_installed_without_git_on_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert get_installed_scenarios(str(tmp_path)) == set()
+
+
+# ---------------------------------------------------------------------------
+# get_git_hooks_path
+# ---------------------------------------------------------------------------
+
+
+def _same(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+@needs_git
+def test_hooks_path_dir(git_repo):
+    path = get_git_hooks_path(git_repo)
+    assert os.path.isabs(path)
+    assert _same(path, os.path.join(git_repo, ".git", "hooks"))
+
+
+@needs_git
+def test_hooks_path_with_hook_name(git_repo):
+    path = get_git_hooks_path(git_repo, "pre-commit-annex")
+    assert os.path.isabs(path)
+    assert _same(path, os.path.join(git_repo, ".git", "hooks", "pre-commit-annex"))
+    # the hook file does not have to exist
+    assert not os.path.exists(path)
+
+
+@needs_git
+@pytest.mark.parametrize("hook_name", [None, ""])
+def test_hooks_path_no_hook_name_gives_dir(git_repo, hook_name):
+    assert get_git_hooks_path(git_repo, hook_name) == get_git_hooks_path(git_repo)
+
+
+@needs_git
+def test_hooks_path_from_subdirectory(git_repo):
+    sub = os.path.join(git_repo, "sub-01", "func")
+    os.makedirs(sub)
+    assert _same(
+        get_git_hooks_path(sub, "pre-commit-annex"),
+        os.path.join(git_repo, ".git", "hooks", "pre-commit-annex"),
+    )
+
+
+@needs_git
+def test_hooks_path_core_hooks_path(git_repo, tmp_path):
+    custom = tmp_path / "custom-hooks"
+    custom.mkdir()
+    _git(git_repo, "config", "core.hooksPath", str(custom))
+    assert _same(get_git_hooks_path(git_repo), str(custom))
+    assert _same(get_git_hooks_path(git_repo, "x"), str(custom / "x"))
+
+
+@needs_git
+def test_hooks_path_linked_worktree(git_repo, tmp_path):
+    """Linked worktrees share the hooks of the main repository."""
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "init", "--no-verify")
+    wt = str(tmp_path / "wt")
+    _git(git_repo, "worktree", "add", "-q", wt)
+    assert _same(get_git_hooks_path(wt), os.path.join(git_repo, ".git", "hooks"))
+
+
+@needs_git
+def test_hooks_path_not_a_repo(tmp_path):
+    assert get_git_hooks_path(str(tmp_path)) is None
+    assert get_git_hooks_path(str(tmp_path), "pre-commit-annex") is None
+
+
+def test_hooks_path_missing_directory(tmp_path):
+    assert get_git_hooks_path(str(tmp_path / "missing")) is None
+
+
+def test_hooks_path_without_git_on_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert get_git_hooks_path(str(tmp_path)) is None
+
+
+# ---------------------------------------------------------------------------
+# _has_line
+# ---------------------------------------------------------------------------
+
+MARKER = f"BEGIN {TOKEN_VIDEOS_CURATION}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"# {MARKER}",
+        f"# {MARKER}\n",
+        f"#{MARKER}",  # no space after #
+        f"#   {MARKER}",
+        f"   # {MARKER}",  # indented
+        f"\t# {MARKER}",
+        f"# {MARKER} (managed by reprostim)",  # text after the marker
+        f"echo before\n# {MARKER}\necho after\n",
+    ],
+)
+def test_has_line_found(text):
+    assert _has_line(text, MARKER) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "# BEGIN OTHER",
+        f"# END {TOKEN_VIDEOS_CURATION}",  # other marker word
+        f"# {MARKER}-X",  # longer token
+        f"# {MARKER}_X",
+        f"# {MARKER}2",
+        f"echo '# {MARKER}'",  # not a comment line
+        f"echo # {MARKER}",  # trailing comment, not a line of its own
+        f"# prefix {MARKER}",  # marker not right after #
+        f"# BEGIN  {TOKEN_VIDEOS_CURATION}",  # two spaces, marker is matched as is
+        f"# {MARKER.lower()}",  # case sensitive
+        f"{MARKER}",  # no #
+    ],
+)
+def test_has_line_not_found(text):
+    assert _has_line(text, MARKER) is False
+
+
+def test_has_line_marker_is_literal():
+    """The marker is not a regex: special characters are matched as they are."""
+    assert _has_line("# BEGIN a.b+c", "BEGIN a.b+c") is True
+    assert _has_line("# BEGIN aXb+c", "BEGIN a.b+c") is False

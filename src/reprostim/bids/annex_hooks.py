@@ -10,14 +10,16 @@ is installed.
 """
 
 import logging
+import os
+import re
 import subprocess
 from enum import Enum
-from typing import Callable, List, Set
+from typing import Callable, List, Optional, Set
 
 # initialize the logger
 logger = logging.getLogger(__name__)
 
-# marker token of the "videos-curation" scenario, checked by `bids-inject`
+# marker token of the "videos-curation" scenario
 TOKEN_VIDEOS_CURATION: str = "REPROSTIM-VIDEOS-CURATION"
 
 
@@ -26,6 +28,10 @@ class Scenario(str, Enum):
 
     # mark new videos, events and _scans.tsv files as sensitive-uncurated
     VIDEOS_CURATION = "videos-curation"
+
+
+# name of the git hook file that all scenarios are patched into
+HOOK_PRE_COMMIT_ANNEX: str = "pre-commit-annex"
 
 
 def is_annex_dataset(dataset_home: str) -> bool:
@@ -49,16 +55,69 @@ def is_annex_dataset(dataset_home: str) -> bool:
     return "annex.uuid" in res.stdout
 
 
+def get_git_hooks_path(git_home: str, hook_name: Optional[str] = None) -> Optional[str]:
+    """Return the absolute path of the git hooks directory or of one hook file.
+
+    :param git_home: Git repository home directory.
+    :param hook_name: Hook file name, e.g. ``pre-commit-annex``. When not
+        specified, the hooks directory is returned.
+    :return: Hooks directory, or the hook file path inside it, or ``None``
+        when it cannot be resolved (a missing directory, a non-repository
+        or a missing ``git``).
+    """
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=git_home,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as e:
+        logger.debug(f"git rev-parse failed in {git_home}: {e}")
+        return None
+    out = res.stdout.strip()
+    if res.returncode != 0 or not out:
+        return None
+    # git prints the path relative to its working directory
+    path = os.path.abspath(os.path.join(git_home, out))
+    return os.path.join(path, hook_name) if hook_name else path
+
+
+def _has_line(text: str, marker: str) -> bool:
+    """Tell whether a comment line of the text starts with the marker.
+
+    :param text: Text of the hook file.
+    :param marker: Marker text without ``#``, e.g. ``BEGIN <TOKEN>``.
+    :return: ``True`` when such a line exists.
+    """
+    pat = rf"^[ \t]*#[ \t]*{re.escape(marker)}(?![\w-])"
+    return re.search(pat, text, re.MULTILINE) is not None
+
+
 def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     """Return the git annex hook scenarios installed in the dataset.
 
     :param dataset_home: Dataset (git repo) home directory.
     :return: Set of installed scenarios, empty when none.
-    :raises NotImplementedError: Always, until the logic is implemented.
     """
-    raise NotImplementedError(
-        "get_installed_scenarios is not implemented yet (issue #287)"
-    )
+    res = set()
+    path = get_git_hooks_path(dataset_home, HOOK_PRE_COMMIT_ANNEX)
+    if path is None:
+        return res
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        logger.debug(f"cannot read {path}: {e}")
+        return res
+
+    # check for the "videos-curation" scenario
+    if _has_line(text, f"BEGIN {TOKEN_VIDEOS_CURATION}") and _has_line(
+        text, f"END {TOKEN_VIDEOS_CURATION}"
+    ):
+        res.add(Scenario.VIDEOS_CURATION)
+
+    return res
 
 
 def do_main(
