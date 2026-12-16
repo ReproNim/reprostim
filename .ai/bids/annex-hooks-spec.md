@@ -276,21 +276,32 @@ Detection rule of `get_installed_scenarios`:
 An empty set alone cannot tell "not an annex dataset, say nothing" from "annex dataset, hook
 missing, warn", hence the separate `is_annex_dataset`.
 
-`bids-inject`, at the start of `do_main` (not in `--dry-run`, and only when it generates media):
+`bids-inject` and `bids-qr-inject` share `bids/inject.py:do_main`, which calls the private
+`_check_video_curation_hook(ctx)` right before `_do_inject_all` (**implemented**). It does:
 
 ```python
-if is_annex_dataset(d) and Scenario.VIDEOS_CURATION not in get_installed_scenarios(d):
-    warn(...)
+if ctx.dry_run: return
+if not is_annex_dataset(d): return
+if Scenario.VIDEOS_CURATION in get_installed_scenarios(d): return
+warn(...)
 ```
 
-Warning text (proposal): `new injected videos will not be marked distribution-restrictions=
-sensitive-uncurated: run 'reprostim setup-annex-hooks' in <dataset>, or add a hook containing
-REPROSTIM-VIDEOS-CURATION`.
-
-The check never changes the exit code (warning only, see
-[Open Question #3](#open-questions--todos)). `bids-inject` imports only these two functions. If a
-second caller appears, a wrapper such as `warn_if_missing(dataset_home, scenario, out_func)` can
-hide the two calls.
+- **Both commands warn**, because both write files the hook marks: media and `_scans.tsv` rows
+  (`bids-inject`), `_events.tsv` and `_scans.tsv` columns (`bids-qr-inject`).
+- **Silent** with `--dry-run` (nothing is written), for a git repository without git-annex, and
+  outside a git repository. `--metadata-only` still warns (only `--dry-run` silences it).
+- **Once per run**, through `logger.warning` and `ctx.out_func` as `WARNING: <message>`.
+- **Message** (kept short on purpose): `dataset '<dir>' is a git-annex repository without the
+  'videos-curation' hook: Run 'reprostim setup-annex-hooks -d <dir>' to create a hook`. It does
+  not explain the consequence (files are not marked `sensitive-uncurated`) and does not mention
+  the no-action hook alternative with the `# BEGIN/END REPROSTIM-VIDEOS-CURATION` lines, which
+  still silences the warning (see [Hook file format](#hook-file-format-and-install-rules)).
+- The check never changes the exit code (warning only, see
+  [Open Question #3](#open-questions--todos)). `inject.py` imports only `Scenario`,
+  `is_annex_dataset` and `get_installed_scenarios`, never git-annex or DataLad.
+- Note: until the installer is implemented, `setup-annex-hooks` itself raises
+  `NotImplementedError`, so the command named in the message does not work yet; creating the
+  no-action hook by hand is the only working way to silence the warning.
 
 ---
 
@@ -321,8 +332,11 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
   default hook plus template, hand-made hook with only the marker lines, foreign hook around the
   block, subdirectory, `core.hooksPath`, linked worktree, non-repository, missing directory, no
   `git` on PATH, hook path being a directory.
-- `bids-inject`: warning when annex dataset and scenario not installed; none when installed, for
-  a non-annex dataset, and with `--dry-run`.
+- `bids-inject` / `bids-qr-inject` (`tests/bids/test_inject_annex_hook_warning.py`, git only: a
+  repo with a local `annex.uuid` counts as annex): one warning naming the `videos-curation` hook,
+  the dataset and the `setup-annex-hooks -d <dataset>` command when there is no hook or a hook
+  without both markers; none when the markers are present, with `--dry-run`, for a git repo
+  without annex and outside a git repo; the exit code is unchanged.
 
 ---
 

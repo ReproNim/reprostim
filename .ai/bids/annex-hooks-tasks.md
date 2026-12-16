@@ -102,12 +102,21 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## `bids-inject` integration
 
-- [ ] At the start of `do_main`, skipped for `--dry-run`, when generating media:
+- [x] `_check_video_curation_hook(ctx)` called by `do_main` before `_do_inject_all`, so both
+      `bids-inject` and `bids-qr-inject` warn; skipped for `--dry-run`:
       `is_annex_dataset(d) and Scenario.VIDEOS_CURATION not in get_installed_scenarios(d)`
-- [ ] Warning with the setup command and the token when that holds
-- [ ] Silent when installed or when the dataset is not an annex dataset
-- [ ] No change to the exit code
-- [ ] No git-annex / DataLad imports in `bids/inject.py`
+- [x] Short warning naming the dataset, the `videos-curation` hook and the
+      `reprostim setup-annex-hooks -d <dataset>` command (no consequence text, no hook path, no
+      no-action-hook hint)
+- [x] Silent when installed or when the dataset is not an annex dataset
+- [x] No change to the exit code
+- [x] No git-annex / DataLad imports in `bids/inject.py` (only `Scenario`, `is_annex_dataset`,
+      `get_installed_scenarios`)
+- [x] Tests: `tests/bids/test_inject_annex_hook_warning.py`
+- [ ] Decide whether `--metadata-only` should stay silent (it warns today, see spec Open Question #3)
+- [ ] Message points to `setup-annex-hooks`, which is still a stub: implement it (until then the
+      only working way to silence the warning is a hand-made no-action hook with the BEGIN/END lines,
+      which the message no longer mentions)
 
 ## Tests — `tests/bids/test_annex_hooks.py`
 
@@ -136,5 +145,5 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       marker lines, longer or different token, markers inside `echo`, packaged default + template,
       hand-made marker lines, subdirectory, `core.hooksPath`, linked worktree, non-repository,
       missing directory, no `git`, hook path is a directory
-- [ ] `bids-inject`: warning when annex dataset and scenario not installed, none when installed /
-      non-annex / `--dry-run`
+- [x] `bids-inject` / `bids-qr-inject`: warning when annex dataset and scenario not installed,
+      none when installed / non-annex / `--dry-run` (`test_inject_annex_hook_warning.py`)

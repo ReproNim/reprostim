@@ -271,6 +271,8 @@ Tracks implementation progress against [inject-spec.md](inject-spec.md).
 - [x] Spec: Layout Modes section
 - [x] Spec: Timezone Handling section with full `dt_` API
 - [x] Spec: Overwrite Mode section (all 4 modes, git-annex interaction)
+- [x] Warn once (not with `--dry-run`) when a git-annex dataset has no `videos-curation` hook
+      (issue #287, [annex-hooks-spec.md](annex-hooks-spec.md)); both `bids-inject` and `bids-qr-inject`
 
 ---
 

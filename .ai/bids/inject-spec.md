@@ -513,6 +513,13 @@ misleading "Permission denied" error. The correct remedies are:
 - **`--overwrite force`**: `os.remove()` unlinks the symlink (annex object is untouched),
   then `split-video` writes a fresh regular file. Re-annex with `datalad save` if needed.
 
+**Curation hook warning (issue #287).** `bids-inject` (and `bids-qr-inject`) never set git-annex
+metadata themselves. In a git-annex dataset (not with `--dry-run`) they only warn once when the
+`videos-curation` hook is not installed, i.e. `.git/hooks/pre-commit-annex` has no
+`# BEGIN/END REPROSTIM-VIDEOS-CURATION` lines, and the warning names the
+`reprostim setup-annex-hooks -d <dataset>` command. The exit code is not affected. See
+[annex-hooks-spec.md](annex-hooks-spec.md).
+
 ---
 
 ## Metadata-Only Mode
