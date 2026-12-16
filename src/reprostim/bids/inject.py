@@ -1215,8 +1215,8 @@ def _do_inject_all(ctx: BiContext, paths: List[str]):
 ####################################################################
 
 
-def _check_video_curation_hook(ctx: BiContext) -> None:
-    """Warn when the dataset is a git-annex repo without the curation hook.
+def _check_annex_hooks(ctx: BiContext) -> None:
+    """Warn when the dataset is a git-annex repo without the reprostim annex hooks.
 
     :param ctx: Processing context.
     :type ctx: BiContext
@@ -1376,7 +1376,7 @@ def do_main(
         metadata_only=metadata_only,
     )
 
-    _check_video_curation_hook(ctx)
+    _check_annex_hooks(ctx)
     _do_inject_all(ctx, paths)
 
     s = ctx.summary

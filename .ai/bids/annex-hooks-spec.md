@@ -277,7 +277,7 @@ An empty set alone cannot tell "not an annex dataset, say nothing" from "annex d
 missing, warn", hence the separate `is_annex_dataset`.
 
 `bids-inject` and `bids-qr-inject` share `bids/inject.py:do_main`, which calls the private
-`_check_video_curation_hook(ctx)` right before `_do_inject_all` (**implemented**). It does:
+`_check_annex_hooks(ctx)` (today it checks only the `videos-curation` hook) right before `_do_inject_all` (**implemented**). It does:
 
 ```python
 if ctx.dry_run: return

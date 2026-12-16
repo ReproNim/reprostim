@@ -102,7 +102,7 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## `bids-inject` integration
 
-- [x] `_check_video_curation_hook(ctx)` called by `do_main` before `_do_inject_all`, so both
+- [x] `_check_annex_hooks(ctx)` (today only `videos-curation`) called by `do_main` before `_do_inject_all`, so both
       `bids-inject` and `bids-qr-inject` warn; skipped for `--dry-run`:
       `is_annex_dataset(d) and Scenario.VIDEOS_CURATION not in get_installed_scenarios(d)`
 - [x] Short warning naming the dataset, the `videos-curation` hook and the
