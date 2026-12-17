@@ -15,7 +15,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, List, Optional, Set
+from typing import Callable, List, Optional, Set, Tuple
 
 # initialize the logger
 logger = logging.getLogger(__name__)
@@ -91,6 +91,33 @@ class TextBuffer:
             if not rest or rest[0].isspace():
                 return line_no
         return -1
+
+
+def _find_block(
+    buf: TextBuffer, token: str, start_line: int = 1
+) -> Optional[Tuple[int, int]]:
+    """Find the first block of the token in the text buffer surrounded by comment
+    lines with BEGIN and END markers.
+
+    :param buf: Text buffer, e.g. of a git hook.
+    :param token: Token of the block, e.g. ``REPROSTIM-VIDEOS-CURATION``.
+    :param start_line: 1-based line to start the search for the BEGIN from,
+        inclusive, a value below 1 means from the first line. The END is
+        always searched after the BEGIN.
+    :return: 1-based ``(begin, end)`` line numbers, ``None`` if there is no block.
+    """
+    begin = buf.find_marker(f"BEGIN {token}", start_line)
+    if begin < 0:
+        return None
+    end = buf.find_marker(f"END {token}", begin + 1)
+    if end < 0:
+        return None
+    return begin, end
+
+
+def _has_block(buf: TextBuffer, token: str) -> bool:
+    """Tell whether the text buffer has a block of the token, see ``_find_block``."""
+    return _find_block(buf, token) is not None
 
 
 def is_annex_dataset(dataset_home: str) -> bool:

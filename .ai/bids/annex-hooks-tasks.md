@@ -82,7 +82,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] `TextBuffer.find_marker(marker, start_line=1, comment="#") -> int`: 1-based line number,
       `-1` when not found, first match only, `start_line` inclusive, line ending ignored (tests in
       `tests/bids/test_annex_hooks.py`)
-- [ ] Move `_has_line` / `get_installed_scenarios` onto `find_marker` (and require `END` after
+- [x] `_find_block(buf, token, start_line=1) -> Optional[Tuple[int, int]]` (first `BEGIN` from
+      `start_line`, first `END` after it, so `begin < end`) and `_has_block(buf, token) -> bool` (tests in
+      `tests/bids/test_annex_hooks.py`); not used by detection yet
+- [ ] Move `_has_line` / `get_installed_scenarios` onto `_has_block` (and require `END` after
       `BEGIN`): not done yet, `_has_line(text, marker)` is unchanged
 - [ ] Functions that use it (load, save, find marker lines, patch a scenario block): not decided,
       not written

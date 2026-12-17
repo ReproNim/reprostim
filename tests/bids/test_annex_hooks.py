@@ -18,6 +18,8 @@ from reprostim.bids.annex_hooks import (
     TOKEN_VIDEOS_CURATION,
     Scenario,
     TextBuffer,
+    _find_block,
+    _has_block,
     _has_line,
     do_main,
     get_git_hooks_path,
@@ -807,3 +809,226 @@ def test_find_marker_works_on_the_packaged_templates():
     assert tb.find_marker("BEGIN REPROSTIM-VIDEOS-CURATION") == 1
     assert tb.find_marker("END REPROSTIM-VIDEOS-CURATION") == len(tb.lines)
     assert tb.find_marker("BEGIN REPROSTIM-NO-ACTION") == -1
+
+
+# ---------------------------------------------------------------------------
+# _find_block, _has_block
+# ---------------------------------------------------------------------------
+
+VC = TOKEN_VIDEOS_CURATION
+NA = TOKEN_NO_ACTION
+
+
+def test_find_block_returns_one_based_begin_and_end():
+    tb = TextBuffer("echo\n" + BEGIN_LINE + "body\n" + END_LINE + "echo\n")
+    assert _find_block(tb, VC) == (2, 4)
+    assert _has_block(tb, VC) is True
+
+
+def test_find_block_adjacent_markers():
+    tb = TextBuffer(BEGIN_LINE + END_LINE)
+    assert _find_block(tb, VC) == (1, 2)
+
+
+def test_find_block_without_body_lines_and_without_trailing_newline():
+    assert _find_block(TextBuffer(f"# BEGIN {VC}\n# END {VC}"), VC) == (1, 2)
+
+
+def test_find_block_empty_buffer():
+    assert _find_block(TextBuffer(), VC) is None
+    assert _has_block(TextBuffer(), VC) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        BEGIN_LINE,  # BEGIN without END
+        END_LINE,  # END without BEGIN
+        BEGIN_LINE + "echo\n",
+        "echo\n" + END_LINE,
+        END_LINE + BEGIN_LINE,  # END before BEGIN
+        END_LINE + "echo\n" + BEGIN_LINE + "echo\n",
+        "echo\n",
+    ],
+)
+def test_find_block_incomplete_or_misordered_is_none(text):
+    tb = TextBuffer(text)
+    assert _find_block(tb, VC) is None
+    assert _has_block(tb, VC) is False
+
+
+def test_find_block_end_before_begin_is_skipped():
+    # the first END is before the BEGIN, the block ends at the END after it
+    tb = TextBuffer(END_LINE + BEGIN_LINE + "body\n" + END_LINE)
+    assert _find_block(tb, VC) == (2, 4)
+
+
+def test_find_block_first_block_only():
+    tb = TextBuffer(BEGIN_LINE + END_LINE + "echo\n" + BEGIN_LINE + END_LINE)
+    assert _find_block(tb, VC) == (1, 2)
+    # a stray BEGIN after a complete block does not matter
+    tb = TextBuffer(BEGIN_LINE + END_LINE + BEGIN_LINE)
+    assert _find_block(tb, VC) == (1, 2)
+
+
+def test_find_block_first_begin_decides():
+    # the first BEGIN has an END after it, so the block ends there
+    tb = TextBuffer(BEGIN_LINE + "a\n" + BEGIN_LINE + "b\n" + END_LINE)
+    assert _find_block(tb, VC) == (1, 5)
+
+
+def test_find_block_is_per_token():
+    tb = TextBuffer(BEGIN_LINE + END_LINE + NO_ACTION_BEGIN + NO_ACTION_END)
+    assert _find_block(tb, VC) == (1, 2)
+    assert _find_block(tb, NA) == (3, 4)
+    only_na = TextBuffer(NO_ACTION_BEGIN + NO_ACTION_END)
+    assert _has_block(only_na, VC) is False
+    assert _has_block(only_na, NA) is True
+
+
+def test_find_block_markers_of_different_tokens_do_not_pair():
+    tb = TextBuffer(BEGIN_LINE + NO_ACTION_END)
+    assert _find_block(tb, VC) is None
+    assert _find_block(tb, NA) is None
+    tb = TextBuffer(NO_ACTION_BEGIN + END_LINE)
+    assert _find_block(tb, VC) is None
+    assert _find_block(tb, NA) is None
+
+
+def test_find_block_blocks_can_be_nested_in_foreign_content():
+    tb = TextBuffer(
+        "#!/bin/sh\necho before\n"
+        + BEGIN_LINE
+        + "echo mid\n"
+        + END_LINE
+        + NO_ACTION_BEGIN
+        + NO_ACTION_END
+        + "echo after\n"
+    )
+    assert _find_block(tb, VC) == (3, 5)
+    assert _find_block(tb, NA) == (6, 7)
+
+
+@pytest.mark.parametrize(
+    "begin,end",
+    [
+        (f"# BEGIN {VC}", f"# END {VC}"),
+        (f"#BEGIN {VC}", f"#END {VC}"),
+        (f"  # BEGIN {VC} (do not touch)", f"\t# END {VC}"),
+    ],
+)
+def test_find_block_marker_spelling(begin, end):
+    assert _find_block(TextBuffer(f"{begin}\nx\n{end}\n"), VC) == (1, 3)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_find_block_line_endings(ending):
+    text = ending.join([f"# BEGIN {VC}", "x", f"# END {VC}", ""])
+    assert _find_block(TextBuffer(text), VC) == (1, 3)
+
+
+@pytest.mark.parametrize(
+    "begin,end",
+    [
+        (f"# BEGIN {VC}-X", f"# END {VC}-X"),  # a longer token
+        (f"# BEGIN {VC}", f"# END {VC}2"),
+        (f"echo '# BEGIN {VC}'", f"echo '# END {VC}'"),  # not comments
+        (f"# begin {VC}", f"# end {VC}"),  # case sensitive
+    ],
+)
+def test_find_block_not_fooled_by_lookalikes(begin, end):
+    assert _find_block(TextBuffer(f"{begin}\nx\n{end}\n"), VC) is None
+
+
+def test_find_block_start_line():
+    # two blocks: lines 1-3 and 5-7
+    tb = TextBuffer(
+        BEGIN_LINE + "a\n" + END_LINE + "echo\n" + BEGIN_LINE + "b\n" + END_LINE
+    )
+    assert _find_block(tb, VC) == (1, 3)
+    assert _find_block(tb, VC, 1) == (1, 3)
+    assert _find_block(tb, VC, 2) == (5, 7)  # inside the first block: the next one
+    assert _find_block(tb, VC, 3) == (5, 7)  # at its END line
+    assert _find_block(tb, VC, 4) == (5, 7)
+    assert _find_block(tb, VC, 5) == (5, 7)  # inclusive: at the BEGIN line
+    assert _find_block(tb, VC, 6) is None  # inside the last block
+    assert _find_block(tb, VC, 7) is None
+    assert _find_block(tb, VC, 8) is None
+    assert _find_block(tb, VC, 99) is None
+
+
+@pytest.mark.parametrize("start", [0, -1, -99])
+def test_find_block_start_line_below_one_means_from_the_start(start):
+    tb = TextBuffer(BEGIN_LINE + END_LINE)
+    assert _find_block(tb, VC, start) == (1, 2)
+
+
+def test_find_block_start_line_only_limits_the_begin():
+    # the END is always searched after the BEGIN, wherever start_line is
+    tb = TextBuffer("echo\n" + END_LINE + BEGIN_LINE + "x\n" + END_LINE)
+    assert _find_block(tb, VC, 3) == (3, 5)
+    assert _find_block(tb, VC, 2) == (3, 5)  # the END at line 2 is skipped
+    # a BEGIN found from start_line without an END after it is not a block
+    assert _find_block(TextBuffer(END_LINE + BEGIN_LINE), VC, 1) is None
+
+
+def test_find_block_start_line_walks_all_blocks():
+    """The loop a caller would write to visit every block."""
+    tb = TextBuffer((BEGIN_LINE + "x\n" + END_LINE + "echo\n") * 3)
+    found = []
+    start = 1
+    while True:
+        block = _find_block(tb, VC, start)
+        if block is None:
+            break
+        found.append(block)
+        start = block[1] + 1
+    assert found == [(1, 3), (5, 7), (9, 11)]
+
+
+def test_find_block_start_line_is_per_token():
+    tb = TextBuffer(BEGIN_LINE + END_LINE + NO_ACTION_BEGIN + NO_ACTION_END)
+    assert _find_block(tb, NA, 1) == (3, 4)
+    assert _find_block(tb, NA, 3) == (3, 4)
+    assert _find_block(tb, NA, 4) is None
+    assert _find_block(tb, VC, 2) is None
+
+
+def test_find_block_uses_the_current_lines():
+    tb = TextBuffer(BEGIN_LINE)
+    assert _has_block(tb, VC) is False
+    tb.lines.append(END_LINE)  # a change of lines, not of original
+    assert _find_block(tb, VC) == (1, 2)
+
+
+def test_find_block_does_not_change_the_buffer():
+    tb = TextBuffer(BEGIN_LINE + END_LINE)
+    _find_block(tb, VC)
+    assert tb == TextBuffer(BEGIN_LINE + END_LINE)
+
+
+@pytest.mark.parametrize(
+    "name,token",
+    [
+        ("pre-commit-annex.videos-curation.template", VC),
+        ("pre-commit-annex.no-action.template", NA),
+    ],
+)
+def test_find_block_on_the_packaged_templates(name, token):
+    tb = TextBuffer((ASSETS_DIR / name).read_text())
+    assert _find_block(tb, token) == (1, len(tb.lines))
+    other = NA if token == VC else VC
+    assert _has_block(tb, other) is False
+
+
+def test_find_block_on_default_hook_plus_templates():
+    default = (ASSETS_DIR / "pre-commit-annex").read_text()
+    vc = (ASSETS_DIR / "pre-commit-annex.videos-curation.template").read_text()
+    na = (ASSETS_DIR / "pre-commit-annex.no-action.template").read_text()
+    tb = TextBuffer(default + vc + na)
+    n_default = len(TextBuffer(default).lines)
+    n_vc = len(TextBuffer(vc).lines)
+    n_na = len(TextBuffer(na).lines)
+    assert _find_block(tb, VC) == (n_default + 1, n_default + n_vc)
+    assert _find_block(tb, NA) == (n_default + n_vc + 1, n_default + n_vc + n_na)
+    assert _has_block(TextBuffer(default), VC) is False

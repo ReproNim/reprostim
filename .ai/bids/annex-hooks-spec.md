@@ -309,6 +309,30 @@ none (`-1` is truthy: callers compare with `> 0`, never test for truth).
 - It replaces the logic of the text-based `_has_line(text, marker)`; moving the detection onto it
   is a separate step.
 
+### Blocks: `_find_block` and `_has_block`
+
+Two module-private functions take a `TextBuffer` and a **token** (not a `Scenario`: the mapping
+from scenario to token is a separate, later concern):
+
+- `_find_block(buf, token, start_line=1) -> Optional[Tuple[int, int]]` returns the 1-based `(begin, end)` line
+  numbers of the **first** block, or `None`. `begin = buf.find_marker("BEGIN <token>")` and
+  `end = buf.find_marker("END <token>", begin + 1)`, so **`begin < end` holds by construction**:
+  an `END` before the `BEGIN` is skipped, a `BEGIN` without a later `END` (or an `END` without a
+  `BEGIN`) is not a block, and further blocks of the token are ignored (no duplicate logic). The
+  patch step needs the line numbers to replace the block, which is why this is the primitive.
+  `start_line` (1-based, inclusive, below 1 means from the first line) is where the search for the
+  `BEGIN` starts; the `END` is always searched after the `BEGIN`. So a caller finds the next block
+  with `start_line = end + 1`, and a `start_line` inside a block (after its `BEGIN`) skips that
+  block.
+- `_has_block(buf, token) -> bool` is `_find_block(buf, token) is not None`.
+
+Markers are matched by `find_marker`, so the rules above apply (comment line, token followed by
+whitespace or the line end, `\n` and `\r\n` alike). A block of another token never pairs with
+these markers.
+
+`get_installed_scenarios` still uses the text-based `_has_line`; moving it onto `_has_block` (and
+so requiring `END` after `BEGIN`) is a separate step.
+
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
 nothing has to be detected or normalized. Code that matches or inserts lines must allow for the
