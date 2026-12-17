@@ -48,7 +48,7 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       (stub)
 - [x] `Scenario.NO_ACTION = "no-action"` and `TOKEN_NO_ACTION = "REPROSTIM-NO-ACTION"`
 - [x] Detect `Scenario.NO_ACTION` in `get_installed_scenarios` (own `BEGIN/END REPROSTIM-NO-ACTION`
-      lines, `_has_line`), tested in `tests/bids/test_annex_hooks.py` (marker lines, packaged
+      lines, `_has_block`), tested in `tests/bids/test_annex_hooks.py` (marker lines, packaged
       default + template, both scenarios, no cross-detection, incomplete or mixed markers)
 - [ ] Scenario registry (`Scenario -> token + template + script`, the script is optional: `no-action`
       has none), needed by the installer; then
@@ -69,9 +69,9 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]`
 - [x] Implement `is_annex_dataset`: one call, `git config --local --get-regexp '^annex\.uuid'`,
       true when the output contains `annex.uuid`; never raises
-- [x] Implement `get_installed_scenarios`: hook path via `get_git_hooks_path`; installed when both `# BEGIN <TOKEN>` and `# END <TOKEN>` comment
-      lines exist; empty set otherwise; never raises
-  - [x] `_has_line(text, marker)` module-private helper, takes the whole marker (`BEGIN <TOKEN>`)
+- [x] Implement `get_installed_scenarios`: hook path via `get_git_hooks_path`; installed when a
+      `# BEGIN <TOKEN>` … `# END <TOKEN>` block exists (`TextBuffer` + `_has_block`, `END` after
+      `BEGIN`); empty set otherwise; never raises
 
 ## Text buffer structure — `src/reprostim/bids/annex_hooks.py`
 
@@ -84,9 +84,9 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `tests/bids/test_annex_hooks.py`)
 - [x] `_find_block(buf, token, start_line=1) -> Optional[Tuple[int, int]]` (first `BEGIN` from
       `start_line`, first `END` after it, so `begin < end`) and `_has_block(buf, token) -> bool` (tests in
-      `tests/bids/test_annex_hooks.py`); not used by detection yet
-- [ ] Move `_has_line` / `get_installed_scenarios` onto `_has_block` (and require `END` after
-      `BEGIN`): not done yet, `_has_line(text, marker)` is unchanged
+      `tests/bids/test_annex_hooks.py`)
+- [x] `get_installed_scenarios` moved onto `TextBuffer` and `_has_block` (`END` must be after
+      `BEGIN`); the text-based `_has_line` and its tests are removed
 - [ ] Functions that use it (load, save, find marker lines, patch a scenario block): not decided,
       not written
 
@@ -172,8 +172,6 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       dir, missing dir, file path, no `git` on PATH
 - [x] `get_git_hooks_path`: dir and hook file path, empty name, subdirectory, `core.hooksPath`,
       linked worktree, non-repository, missing directory, no `git`
-- [x] `_has_line`: found / not found cases (indent, no space after `#`, longer token, `echo`
-      line, trailing comment, case, two spaces), marker matched literally
 - [x] `get_installed_scenarios`: no hook, foreign hook, only BEGIN / only END, token outside the
       marker lines, longer or different token, markers inside `echo`, packaged default + template,
       hand-made marker lines, subdirectory, `core.hooksPath`, linked worktree, non-repository,

@@ -242,7 +242,7 @@ by hand; this scenario makes it a command, with a visible comment in the hook.
   `BEGIN`/`END` markers, no command). There is **no script**, so the scenario registry must allow
   a scenario without one. The comment says files are deliberately NOT marked.
 - **Detection:** `get_installed_scenarios` returns `Scenario.NO_ACTION` when both
-  `# BEGIN REPROSTIM-NO-ACTION` and `# END REPROSTIM-NO-ACTION` lines exist (same `_has_line` rule).
+  `# BEGIN REPROSTIM-NO-ACTION` and `# END REPROSTIM-NO-ACTION` lines form a block (same `_has_block` rule).
 - **`bids-inject` check:** quiet when `get_installed_scenarios(d)` contains `VIDEOS_CURATION` **or**
   `NO_ACTION`. One generic `no-action` silences the warning for every scenario; per-scenario
   opt-outs can come later if that is too coarse.
@@ -306,8 +306,8 @@ none (`-1` is truthy: callers compare with `> 0`, never test for truth).
   keeping the text as lines.
 - It only reads the buffer. Everything that knows scenarios or tokens (finding a block, patching,
   what counts as installed) stays in module functions that take the buffer.
-- It replaces the logic of the text-based `_has_line(text, marker)`; moving the detection onto it
-  is a separate step.
+- It replaced the old text-based `_has_line(text, marker)` (removed); `get_installed_scenarios`
+  detects blocks with it through `_has_block`.
 
 ### Blocks: `_find_block` and `_has_block`
 
@@ -330,8 +330,8 @@ Markers are matched by `find_marker`, so the rules above apply (comment line, to
 whitespace or the line end, `\n` and `\r\n` alike). A block of another token never pairs with
 these markers.
 
-`get_installed_scenarios` still uses the text-based `_has_line`; moving it onto `_has_block` (and
-so requiring `END` after `BEGIN`) is a separate step.
+`get_installed_scenarios` uses `_has_block`: the hook text is put into a `TextBuffer`, and a
+scenario is installed when `_has_block(buf, token)` is true for its token.
 
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
@@ -395,13 +395,13 @@ Detection rule of `get_installed_scenarios`:
   `git_home`, the root of any git repository, not necessarily a dataset), `None` gives an empty
   set. See [Hooks path](#hooks-path).
 - A scenario is installed when the file has **both** a `# BEGIN <TOKEN>` and a `# END <TOKEN>`
-  comment line (`REPROSTIM-VIDEOS-CURATION` for `videos-curation`). The match is per line, leading
-  whitespace and spaces after `#` are allowed, the token must end there (a longer token such as
-  `…-CURATION-X` does not match), and a line that only mentions the token, or has just one of the
-  two markers, does not count. A hand-made hook with just the two comment lines counts as installed.
-  The line test is the module-private pure function `_has_line(text, marker)`, called with the
-  whole marker text as is (`BEGIN <TOKEN>` and `END <TOKEN>`); the marker is matched literally
-  (it is escaped, single spaces, case sensitive), not as a regular expression.
+  comment line (`REPROSTIM-VIDEOS-CURATION` for `videos-curation`), with the `END` **after** the
+  `BEGIN` (`_find_block`). Markers are matched by `TextBuffer.find_marker`: the line is a comment,
+  leading whitespace and spaces after `#` are allowed, the token must be followed by whitespace or
+  the line end (so a longer token such as `…-CURATION-X`, or `…-CURATION.`, does not match), and a
+  line that only mentions the token, has just one of the two markers, or has the `END` before
+  the `BEGIN`, does not count. `\n` and `\r\n` endings and a missing final newline behave the same.
+  A hand-made hook with just the two comment lines counts as installed.
 - It does **not** check that the script exists or is up to date: that is the installer's
   "already installed / outdated" logic, which compares the block and the script version.
 - If [Open Question #1](#open-questions--todos) shows that the hook is invoked from another file

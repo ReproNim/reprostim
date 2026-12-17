@@ -169,17 +169,6 @@ def get_git_hooks_path(git_home: str, hook_name: Optional[str] = None) -> Option
     return os.path.join(path, hook_name) if hook_name else path
 
 
-def _has_line(text: str, marker: str) -> bool:
-    """Tell whether a comment line of the text starts with the marker.
-
-    :param text: Text of the hook file.
-    :param marker: Marker text without ``#``, e.g. ``BEGIN <TOKEN>``.
-    :return: ``True`` when such a line exists.
-    """
-    pat = rf"^[ \t]*#[ \t]*{re.escape(marker)}(?![\w-])"
-    return re.search(pat, text, re.MULTILINE) is not None
-
-
 def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     """Return the git annex hook scenarios installed in the dataset.
 
@@ -197,16 +186,14 @@ def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
         logger.debug(f"cannot read {path}: {e}")
         return res
 
+    tb: TextBuffer = TextBuffer(text)
+
     # check for the "no-action" scenario
-    if _has_line(text, f"BEGIN {TOKEN_NO_ACTION}") and _has_line(
-        text, f"END {TOKEN_NO_ACTION}"
-    ):
+    if _has_block(tb, TOKEN_NO_ACTION):
         res.add(Scenario.NO_ACTION)
 
     # check for the "videos-curation" scenario
-    if _has_line(text, f"BEGIN {TOKEN_VIDEOS_CURATION}") and _has_line(
-        text, f"END {TOKEN_VIDEOS_CURATION}"
-    ):
+    if _has_block(tb, TOKEN_VIDEOS_CURATION):
         res.add(Scenario.VIDEOS_CURATION)
 
     return res

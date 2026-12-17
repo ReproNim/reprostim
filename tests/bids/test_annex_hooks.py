@@ -20,7 +20,6 @@ from reprostim.bids.annex_hooks import (
     TextBuffer,
     _find_block,
     _has_block,
-    _has_line,
     do_main,
     get_git_hooks_path,
     get_installed_scenarios,
@@ -484,57 +483,6 @@ def test_hooks_path_missing_directory(tmp_path):
 def test_hooks_path_without_git_on_path(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert get_git_hooks_path(str(tmp_path)) is None
-
-
-# ---------------------------------------------------------------------------
-# _has_line
-# ---------------------------------------------------------------------------
-
-MARKER = f"BEGIN {TOKEN_VIDEOS_CURATION}"
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        f"# {MARKER}",
-        f"# {MARKER}\n",
-        f"#{MARKER}",  # no space after #
-        f"#   {MARKER}",
-        f"   # {MARKER}",  # indented
-        f"\t# {MARKER}",
-        f"# {MARKER} (managed by reprostim)",  # text after the marker
-        f"echo before\n# {MARKER}\necho after\n",
-    ],
-)
-def test_has_line_found(text):
-    assert _has_line(text, MARKER) is True
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "# BEGIN OTHER",
-        f"# END {TOKEN_VIDEOS_CURATION}",  # other marker word
-        f"# {MARKER}-X",  # longer token
-        f"# {MARKER}_X",
-        f"# {MARKER}2",
-        f"echo '# {MARKER}'",  # not a comment line
-        f"echo # {MARKER}",  # trailing comment, not a line of its own
-        f"# prefix {MARKER}",  # marker not right after #
-        f"# BEGIN  {TOKEN_VIDEOS_CURATION}",  # two spaces, marker is matched as is
-        f"# {MARKER.lower()}",  # case sensitive
-        f"{MARKER}",  # no #
-    ],
-)
-def test_has_line_not_found(text):
-    assert _has_line(text, MARKER) is False
-
-
-def test_has_line_marker_is_literal():
-    """The marker is not a regex: special characters are matched as they are."""
-    assert _has_line("# BEGIN a.b+c", "BEGIN a.b+c") is True
-    assert _has_line("# BEGIN aXb+c", "BEGIN a.b+c") is False
 
 
 # ---------------------------------------------------------------------------
@@ -1032,3 +980,59 @@ def test_find_block_on_default_hook_plus_templates():
     assert _find_block(tb, VC) == (n_default + 1, n_default + n_vc)
     assert _find_block(tb, NA) == (n_default + n_vc + 1, n_default + n_vc + n_na)
     assert _has_block(TextBuffer(default), VC) is False
+
+
+# ---------------------------------------------------------------------------
+# get_installed_scenarios: blocks (_has_block on a TextBuffer)
+# ---------------------------------------------------------------------------
+
+
+@needs_git
+def test_installed_requires_end_after_begin(git_repo):
+    _write_hook(git_repo, END_LINE + BEGIN_LINE)  # END before BEGIN: not a block
+    assert get_installed_scenarios(git_repo) == set()
+
+
+@needs_git
+def test_installed_end_before_begin_then_a_proper_block(git_repo):
+    _write_hook(git_repo, END_LINE + BEGIN_LINE + "echo\n" + END_LINE)
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_begin_without_end_of_the_same_token(git_repo):
+    # the END belongs to another token, so neither scenario has a block
+    _write_hook(git_repo, BEGIN_LINE + NO_ACTION_END)
+    assert get_installed_scenarios(git_repo) == set()
+
+
+@needs_git
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_installed_line_endings(git_repo, ending):
+    text = ending.join(
+        ["#!/bin/sh", f"# BEGIN {TOKEN_NO_ACTION}", f"# END {TOKEN_NO_ACTION}", ""]
+    )
+    _write_hook(git_repo, text)
+    assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
+
+
+@needs_git
+def test_installed_marker_must_be_followed_by_whitespace_or_line_end(git_repo):
+    _write_hook(
+        git_repo,
+        f"# BEGIN {TOKEN_VIDEOS_CURATION}.\n# END {TOKEN_VIDEOS_CURATION}.\n",
+    )
+    assert get_installed_scenarios(git_repo) == set()
+    _write_hook(
+        git_repo,
+        f"# BEGIN {TOKEN_VIDEOS_CURATION} note\n# END {TOKEN_VIDEOS_CURATION} note\n",
+    )
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_installed_hook_without_trailing_newline(git_repo):
+    _write_hook(
+        git_repo, f"# BEGIN {TOKEN_NO_ACTION}\n# END {TOKEN_NO_ACTION}"
+    )  # the last line has no ending
+    assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
