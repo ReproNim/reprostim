@@ -22,12 +22,19 @@ logger = logging.getLogger(__name__)
 # marker token of the "videos-curation" scenario
 TOKEN_VIDEOS_CURATION: str = "REPROSTIM-VIDEOS-CURATION"
 
+# marker token of the "no-action" scenario
+TOKEN_NO_ACTION: str = "REPROSTIM-NO-ACTION"
+
 
 class Scenario(str, Enum):
     """Hook scenario installed by ``setup-annex-hooks``."""
 
     # mark new videos, events and _scans.tsv files as sensitive-uncurated
     VIDEOS_CURATION = "videos-curation"
+
+    # explicit opt-out: a no-action hook, files are deliberately not marked,
+    # tools like bids-inject do not warn about a missing hook
+    NO_ACTION = "no-action"
 
 
 # name of the git hook file that all scenarios are patched into
@@ -110,6 +117,12 @@ def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     except OSError as e:
         logger.debug(f"cannot read {path}: {e}")
         return res
+
+    # check for the "no-action" scenario
+    if _has_line(text, f"BEGIN {TOKEN_NO_ACTION}") and _has_line(
+        text, f"END {TOKEN_NO_ACTION}"
+    ):
+        res.add(Scenario.NO_ACTION)
 
     # check for the "videos-curation" scenario
     if _has_line(text, f"BEGIN {TOKEN_VIDEOS_CURATION}") and _has_line(

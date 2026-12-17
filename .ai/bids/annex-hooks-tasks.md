@@ -22,6 +22,9 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] Hook logic lives in packaged assets under `assets/bids/annex_hooks/` (default hook script,
       `.template`, standalone script), not in Python strings
 - [x] Assets folder: `assets/bids/annex_hooks/` (was `assets/bids/hooks/`), mirrors the module name
+- [x] Add scenario `no-action` (explicit opt-out, name confirmed, see spec "Scenario `no-action`")
+- [ ] Decide exclusivity of `no-action` and `videos-curation` (proposal: refuse `no-action` over
+      `videos-curation` without `--force`, replace `no-action` when installing `videos-curation`)
 - [x] Template suffix: `.template` (was `.fragment`); `.patch` rejected (looks like a diff);
       installer API to use `patch_*` names, see spec "Hook assets"
 - [ ] Decide matched files: video extension list, configurable or not, and whether `*_events.tsv`
@@ -43,7 +46,12 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 - [x] `Scenario` `str` enum (`VIDEOS_CURATION = "videos-curation"`) and `TOKEN_VIDEOS_CURATION`
       (stub)
-- [ ] Scenario registry (`Scenario -> token + template + script`), needed by the installer; then
+- [x] `Scenario.NO_ACTION = "no-action"` and `TOKEN_NO_ACTION = "REPROSTIM-NO-ACTION"`
+- [x] Detect `Scenario.NO_ACTION` in `get_installed_scenarios` (own `BEGIN/END REPROSTIM-NO-ACTION`
+      lines, `_has_line`), tested in `tests/bids/test_annex_hooks.py` (marker lines, packaged
+      default + template, both scenarios, no cross-detection, incomplete or mixed markers)
+- [ ] Scenario registry (`Scenario -> token + template + script`, the script is optional: `no-action`
+      has none), needed by the installer; then
       `get_installed_scenarios` loops over it (today: a plain `if` for `videos-curation`)
 - [ ] Asset loader helper over `importlib.resources` (`assets/bids/annex_hooks/`)
 - [x] Hooks dir resolution: `get_git_hooks_path` (worktrees, submodules, `core.hooksPath`)
@@ -68,6 +76,8 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
 - [x] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean
+- [x] `pre-commit-annex.no-action.template` — stub: `BEGIN/END REPROSTIM-NO-ACTION` block, comment
+      lines only, `shellcheck -s sh`-clean; no script for this scenario
 - [x] `pre-commit-annex.videos-curation.template` — `BEGIN/END REPROSTIM-VIDEOS-CURATION` block
       (renamed from `.fragment`, see spec "Hook assets"; inserted verbatim, no substitution yet)
   - [x] Resolve hooks dir via `git rev-parse --git-path hooks`, not `$0`
@@ -87,9 +97,11 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## CLI — `src/reprostim/cli/cmd_setup_annex_hooks.py`
 
+- [ ] Installing `no-action` prints that new files will NOT be marked
+
 - [x] `-d / --dataset`
 - [x] Command stub registered in `entrypoint.py`, `do_main` raises `NotImplementedError`
-- [x] `-s / --scenarios` (repeatable, default `videos-curation`); literal `click.Choice` values,
+- [x] `-s / --scenarios` (repeatable, default `videos-curation`, second choice `no-action`); literal `click.Choice` values,
       converted to `Scenario` inside the command, implementation imported lazily
 - [x] `-n / --dry-run`
 - [x] `-f / --force`
@@ -113,6 +125,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] No git-annex / DataLad imports in `bids/inject.py` (only `Scenario`, `is_annex_dataset`,
       `get_installed_scenarios`)
 - [x] Tests: `tests/bids/test_inject_annex_hook_warning.py`
+- [x] `bids-inject` check quiet also when `Scenario.NO_ACTION` is installed:
+      `get_installed_scenarios(d) & {VIDEOS_CURATION, NO_ACTION}`; tested in
+      `tests/bids/test_inject_annex_hook_warning.py` (both modes, both scenarios installed, still
+      warns for incomplete or mixed markers)
 - [ ] Decide whether `--metadata-only` should stay silent (it warns today, see spec Open Question #3)
 - [ ] Message points to `setup-annex-hooks`, which is still a stub: implement it (until then the
       only working way to silence the warning is a hand-made no-action hook with the BEGIN/END lines,

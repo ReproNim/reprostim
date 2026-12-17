@@ -1225,7 +1225,10 @@ def _check_annex_hooks(ctx: BiContext) -> None:
         return
     if not is_annex_dataset(ctx.dataset_home):
         return
-    if Scenario.VIDEOS_CURATION in get_installed_scenarios(ctx.dataset_home):
+    # check if at least one scenario is installed, if not, warn the user
+    # to install the hooks
+    installed = get_installed_scenarios(ctx.dataset_home)
+    if installed & {Scenario.NO_ACTION, Scenario.VIDEOS_CURATION}:
         return
 
     msg = (

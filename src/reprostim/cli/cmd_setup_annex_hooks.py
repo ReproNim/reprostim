@@ -29,12 +29,14 @@ logger = logging.getLogger(__name__)
     "--scenarios",
     "scenarios",
     multiple=True,
-    type=click.Choice(["videos-curation"], case_sensitive=False),
+    type=click.Choice(["videos-curation", "no-action"], case_sensitive=False),
     default=("videos-curation",),
     show_default=True,
     help="Scenario to install, can be repeated. 'videos-curation': mark newly "
     "added videos and _scans.tsv files with "
-    "distribution-restrictions=sensitive-uncurated.",
+    "distribution-restrictions=sensitive-uncurated. 'no-action': install a "
+    "no-action hook, files are NOT marked, warnings about a missing hook are "
+    "silenced.",
 )
 @click.option(
     "-n",
@@ -71,7 +73,8 @@ def setup_annex_hooks(
 
     The ``videos-curation`` scenario installs a ``pre-commit-annex`` hook
     that sets ``distribution-restrictions=sensitive-uncurated`` on newly
-    added annexed videos and ``_scans.tsv`` files.
+    added annexed videos and ``_scans.tsv`` files. The ``no-action``
+    scenario installs a hook that does nothing, an explicit opt-out.
     """
 
     from ..bids.annex_hooks import Scenario, do_main

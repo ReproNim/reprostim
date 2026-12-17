@@ -51,13 +51,14 @@ so the folder can be moved if non-BIDS scenarios appear.
 
 Hook logic is not embedded in Python strings. It lives in packaged files in
 `src/reprostim/assets/bids/annex_hooks/`, read with `importlib.resources`. Two of them are **real,
-runnable scripts** that are copied as they are; the third is the only **template**, the source text
-that is *patched into* an existing `pre-commit-annex`:
+runnable scripts** that are copied as they are; the others are **templates**, the source text that
+is *patched into* an existing `pre-commit-annex` (one per scenario):
 
 | Asset | Kind | Installed as | Role |
 |---|---|---|---|
 | `pre-commit-annex` | script | `<hooks dir>/pre-commit-annex` | **Default** hook, copied only when the target dataset has none: shebang plus a header comment, no logic |
 | `pre-commit-annex.videos-curation.template` | template | block patched into `<hooks dir>/pre-commit-annex` | `BEGIN/END REPROSTIM-VIDEOS-CURATION` block that only **calls** the script below |
+| `pre-commit-annex.no-action.template` | template | block patched into `<hooks dir>/pre-commit-annex` | `BEGIN/END REPROSTIM-NO-ACTION` block with comment lines only, no command (scenario `no-action`, no script) |
 | `reprostim-videos-curation` | script | `<hooks dir>/reprostim-videos-curation` | **Standalone implementation** of the `videos-curation` scenario |
 
 Folder name: `annex_hooks` mirrors the module `bids/annex_hooks.py` and follows the underscore
@@ -116,7 +117,7 @@ reprostim setup-annex-hooks [OPTIONS]
 | Option | Description |
 |---|---|
 | `-d / --dataset PATH` | Dataset (git repo) home directory, default `.` |
-| `-s / --scenarios NAME` | Scenario to install, repeatable. Default `videos-curation` |
+| `-s / --scenarios NAME` | Scenario to install, repeatable: `videos-curation` (default) or `no-action`. See [Scenario `no-action`](#scenario-no-action) |
 | `-n / --dry-run` | Print what would be installed, write nothing |
 | `-f / --force` | Replace the scenario block even if it is already present and up to date |
 | `-v / --verbose` | Verbose logging |
@@ -218,6 +219,47 @@ A user may also satisfy the `bids-inject` check by hand with a no-action hook co
 marker comment lines `# BEGIN REPROSTIM-VIDEOS-CURATION` and `# END REPROSTIM-VIDEOS-CURATION`, which
 is the issue's documented escape hatch (the issue says "a token"; both marker lines are required
 here so that a stray mention of the token is not taken for an installation).
+
+---
+
+## Scenario `no-action`
+
+An **explicit opt-out**: a hook block that does nothing, installed by `setup-annex-hooks -s
+no-action`. It records the decision "files of this dataset are deliberately **not** marked
+`distribution-restrictions=sensitive-uncurated`" and silences the warning of `bids-inject`,
+`bids-qr-inject` and similar tools. Today the same effect is possible by writing the marker lines
+by hand; this scenario makes it a command, with a visible comment in the hook.
+
+- **Name:** `no-action` (enum member `Scenario.NO_ACTION`). It follows the issue's own wording
+  ("a no-action hook") and says what the hook does. Names considered: `no-curation` (tied to one
+  scenario, easy to misread), `opt-out` (does not say out of what), `none` / `skip` / `noop`
+  (vague, or read as a missing value or a flag), `silent` / `disabled` (describe the warning, not
+  the decision).
+- **Token:** `REPROSTIM-NO-ACTION` (`TOKEN_NO_ACTION`), **its own token**, not the one of
+  `videos-curation`. Reusing the `videos-curation` markers would make `get_installed_scenarios`
+  report `VIDEOS_CURATION` for a hook that marks nothing.
+- **Asset:** only a template, `pre-commit-annex.no-action.template` (comment lines between the
+  `BEGIN`/`END` markers, no command). There is **no script**, so the scenario registry must allow
+  a scenario without one. The comment says files are deliberately NOT marked.
+- **Detection:** `get_installed_scenarios` returns `Scenario.NO_ACTION` when both
+  `# BEGIN REPROSTIM-NO-ACTION` and `# END REPROSTIM-NO-ACTION` lines exist (same `_has_line` rule).
+- **`bids-inject` check:** quiet when `get_installed_scenarios(d)` contains `VIDEOS_CURATION` **or**
+  `NO_ACTION`. One generic `no-action` silences the warning for every scenario; per-scenario
+  opt-outs can come later if that is too coarse.
+- **Exclusive with `videos-curation`** (proposal): installing `no-action` into a hook that has the
+  `videos-curation` block is refused unless `--force`, because it would quietly switch the
+  protection off; installing `videos-curation` over `no-action` replaces the `no-action` block and
+  says so. If both blocks exist anyway, `videos-curation` is still active (its block runs the
+  script).
+- **Visibility:** installing it prints a line that new files will NOT be marked.
+- **Not a flag:** a per-run switch (`bids-inject --annex-hooks ignore`, a config key) would
+  silence the warning without touching `.git/hooks`; that is
+  [Open Question #3](#open-questions--todos). The hook is per clone and not versioned, a flag is
+  per run or per user, so they are complementary.
+
+**Status:** the enum member, the token, the template stub, the CLI choice, the detection in
+`get_installed_scenarios` and the quiet `bids-inject` check (`_check_annex_hooks`) are implemented
+and tested; the installer and the exclusivity rule are not.
 
 ---
 
@@ -349,8 +391,9 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
 2. **Metadata timing.** *Partly answered:* `git annex metadata` works inside a `pre-commit` hook
    for staged, not yet committed files (locked and unlocked), verified with git-annex
    10.20261113 and a real `git commit`. Still to confirm under `datalad save` / `datalad run`.
-3. **Check strictness.** `bids-inject` warns only. Decide whether to add a silencing option or
-   config key, or an opt-in strict failure.
+3. **Check strictness.** `bids-inject` warns only. The `no-action` scenario is the per-clone way to
+   silence it; decide whether to also add a per-run option or config key, or an opt-in strict
+   failure.
 4. **Matched files.** Default video extension `.mkv` only (what ReproStim produces), or also
    `.mp4`, `.mov`, `.avi`; whether it should be configurable. Whether `*_events.tsv` (QR events
    written by `bids-qr-inject`) is marked together with videos and `_scans.tsv`, as the module

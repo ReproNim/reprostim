@@ -13,6 +13,7 @@ from importlib.resources import files
 import pytest
 
 from reprostim.bids.annex_hooks import (
+    TOKEN_NO_ACTION,
     TOKEN_VIDEOS_CURATION,
     Scenario,
     _has_line,
@@ -28,6 +29,10 @@ def test_scenario_values():
     # str enum: usable as a plain string
     assert Scenario("videos-curation") is Scenario.VIDEOS_CURATION
     assert Scenario.VIDEOS_CURATION == "videos-curation"
+    assert Scenario.NO_ACTION.value == "no-action"
+    assert Scenario("no-action") is Scenario.NO_ACTION
+    # order matters: it is the order of the CLI choices
+    assert [s.value for s in Scenario] == ["videos-curation", "no-action"]
 
 
 def test_scenario_unknown_value():
@@ -38,6 +43,11 @@ def test_scenario_unknown_value():
 def test_token_video_curation():
     """The token is the marker `bids-inject` looks for, must not change."""
     assert TOKEN_VIDEOS_CURATION == "REPROSTIM-VIDEOS-CURATION"
+
+
+def test_token_no_action():
+    assert TOKEN_NO_ACTION == "REPROSTIM-NO-ACTION"
+    assert TOKEN_NO_ACTION != TOKEN_VIDEOS_CURATION
 
 
 def test_do_main_not_implemented(tmp_path):
@@ -521,3 +531,61 @@ def test_has_line_marker_is_literal():
     """The marker is not a regex: special characters are matched as they are."""
     assert _has_line("# BEGIN a.b+c", "BEGIN a.b+c") is True
     assert _has_line("# BEGIN aXb+c", "BEGIN a.b+c") is False
+
+
+# ---------------------------------------------------------------------------
+# get_installed_scenarios: the "no-action" scenario
+# ---------------------------------------------------------------------------
+
+NO_ACTION_BEGIN = f"# BEGIN {TOKEN_NO_ACTION}\n"
+NO_ACTION_END = f"# END {TOKEN_NO_ACTION}\n"
+
+
+@needs_git
+def test_installed_no_action_marker_lines(git_repo):
+    _write_hook(git_repo, "#!/bin/sh\n" + NO_ACTION_BEGIN + NO_ACTION_END)
+    assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
+
+
+@needs_git
+def test_installed_no_action_packaged_assets(git_repo):
+    """The default hook with the no-action template patched in is detected."""
+    text = (ASSETS_DIR / "pre-commit-annex").read_text()
+    text += (ASSETS_DIR / "pre-commit-annex.no-action.template").read_text()
+    _write_hook(git_repo, text)
+    assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
+
+
+@needs_git
+def test_installed_both_scenarios(git_repo):
+    _write_hook(git_repo, BEGIN_LINE + END_LINE + NO_ACTION_BEGIN + NO_ACTION_END)
+    assert get_installed_scenarios(git_repo) == {
+        Scenario.VIDEOS_CURATION,
+        Scenario.NO_ACTION,
+    }
+
+
+@needs_git
+def test_installed_scenarios_do_not_imply_each_other(git_repo):
+    """Each scenario is detected by its own token only."""
+    _write_hook(git_repo, BEGIN_LINE + END_LINE)
+    assert Scenario.NO_ACTION not in get_installed_scenarios(git_repo)
+    _write_hook(git_repo, NO_ACTION_BEGIN + NO_ACTION_END)
+    assert Scenario.VIDEOS_CURATION not in get_installed_scenarios(git_repo)
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "text",
+    [
+        NO_ACTION_BEGIN,  # no END
+        NO_ACTION_END,  # no BEGIN
+        f"# {TOKEN_NO_ACTION}\n",  # no BEGIN/END words
+        f"echo {TOKEN_NO_ACTION}\n",  # token outside the marker lines
+        f"# BEGIN {TOKEN_NO_ACTION}-X\n# END {TOKEN_NO_ACTION}-X\n",  # longer token
+        BEGIN_LINE + NO_ACTION_END,  # BEGIN of one scenario, END of the other
+    ],
+)
+def test_not_installed_no_action(git_repo, text):
+    _write_hook(git_repo, text)
+    assert Scenario.NO_ACTION not in get_installed_scenarios(git_repo)
