@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, List, Optional, Set
 
@@ -39,6 +40,57 @@ class Scenario(str, Enum):
 
 # name of the git hook file that all scenarios are patched into
 HOOK_PRE_COMMIT_ANNEX: str = "pre-commit-annex"
+
+
+@dataclass(init=False)
+class TextBuffer:
+    """Text held in memory as 1-based lines, with the original text to detect changes.
+
+    :ivar lines: Current text split into lines, line endings are kept. The
+        only stored copy of the current text.
+    :ivar original: The text as loaded, kept to tell whether it was changed.
+    """
+
+    lines: List[str]
+    original: str
+
+    def __init__(self, text: Optional[str] = None):
+        """Create the buffer from text.
+
+        :param text: Initial text, ``None`` or empty for an empty buffer.
+        """
+        text = text or ""
+        self.lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+        self.original = text
+
+    def find_marker(self, marker: str, start_line: int = 1, comment: str = "#") -> int:
+        """Find the first 1-based line-no that holds the marker in a comment.
+
+        :param marker: Marker text without the comment prefix.
+        :param start_line: 1-based line to start the search from, inclusive,
+            a value below 1 means from the first line.
+        :param comment: Comment prefix, ``#`` for shell.
+        :return: 1-based number of the first matching line, ``-1`` if none.
+        """
+        if not marker:
+            return -1
+
+        n = len(marker)
+        k = len(comment)
+        for line_no in range(max(start_line, 1), len(self.lines) + 1):
+            line = self.lines[line_no - 1]
+            if marker not in line:  # cheap pre-check, skips most lines
+                continue
+            s = line.lstrip(" \t")
+            if not s.startswith(comment):
+                continue
+            s = s[k:].lstrip(" \t")
+            if not s.startswith(marker):
+                continue
+            rest = s[n:]  # the marker must end here: whitespace or line end
+            if not rest or rest[0].isspace():
+                return line_no
+        return -1
 
 
 def is_annex_dataset(dataset_home: str) -> bool:

@@ -263,6 +263,74 @@ and tested; the installer and the exclusivity rule are not.
 
 ---
 
+## Text buffer structure
+
+`TextBuffer` in `annex_hooks.py` is a **data structure with a constructor and one search method**: text held in
+memory as lines, with the original text to detect changes. It is a standard-library
+`@dataclass(init=False)` (generated `==` and `repr`, a hand-written `__init__`). It has **no file
+path**, so a test or a dry-run builds one from a string and never touches the disk; the path is an
+argument of the functions that load and save it. Functions that load, search, patch and save a text
+buffer (the `pre-commit-annex` hook is the first user) will take it as their first argument; they
+are **not written yet** and their design is still open.
+
+`TextBuffer(text: Optional[str] = None)` — the constructor takes the initial text (`None` or `""`
+gives an empty buffer), splits it into `lines` and stores the text in `original`. The text is split
+on `\n` **only**, not on form feed or Unicode line separators, so the lines match what a shell and
+git see as lines.
+
+| Field | Meaning |
+|---|---|
+| `lines: List[str]` | Current content split into lines **with their line endings kept**; the only stored copy of the current text (no separate `text` field, it would drift from `lines`) |
+| `original: str` | The text as given to the constructor, to tell whether it changed and for a dry-run diff; it does not follow later changes of `lines` |
+
+### `find_marker`
+
+`TextBuffer.find_marker(marker, start_line=1, comment="#") -> int` finds the first line that
+holds the marker in a comment and returns its **1-based** line number, or **`-1`** when there is
+none (`-1` is truthy: callers compare with `> 0`, never test for truth).
+
+- **Match rule:** the line is `[ \t]*<comment>[ \t]*<marker>` where the comment prefix and the
+  marker are matched literally (not regular expressions, case sensitive, single spaces as given),
+  and the marker must be **followed by whitespace or the end of the line** (the line ending
+  counts), so `…-CURATION-X`, `…-CURATION2` and `…-CURATION.` do not match `…-CURATION`. Anything
+  may follow that whitespace (the `BEGIN` line carries a "do not touch" note). `\n` and `\r\n`
+  endings behave the same. A marker that is not at the start of the line (`echo '# BEGIN …'`,
+  `echo # BEGIN …`) does not match.
+- **`start_line`:** 1-based and **inclusive**; a value below 1 means from the first line; a value
+  past the last line gives `-1`. Only the first match is returned; the next one is found by
+  passing `found + 1`, and the `END` of a block is found the same way, with `begin + 1`.
+- **`comment`:** the comment prefix, `#` (shell) by default, so the method is not tied to shell.
+- **Implementation:** plain string operations on the stored lines, no regular expression: a
+  `marker in line` pre-check skips most lines, then `lstrip`, `startswith(comment)`, `lstrip`,
+  `startswith(marker)` and a check of the one character after the marker. That is the point of
+  keeping the text as lines.
+- It only reads the buffer. Everything that knows scenarios or tokens (finding a block, patching,
+  what counts as installed) stays in module functions that take the buffer.
+- It replaces the logic of the text-based `_has_line(text, marker)`; moving the detection onto it
+  is a separate step.
+
+There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
+line), so joining the lines gives back the exact original text, mixed endings included, and
+nothing has to be detected or normalized. Code that matches or inserts lines must allow for the
+ending.
+
+There is no `exists` field: a missing file and an empty one are both handled by starting from the
+default `pre-commit-annex` (an empty file has no shebang), whether a file exists is asked from the
+disk when needed (`os.path.exists`, `os.stat`), and a saved hook is never empty. For the same
+reason there is no `path` field: messages that need the path (for example "incomplete block in
+<path>") add it themselves.
+
+Why a `dataclass` and not a pydantic model (like `ScanRecord`): nothing is validated or
+serialized here, the structure is built only by our own functions, and a `dataclass` is plain
+standard library with `==` and a readable `repr` for free.
+
+Names considered: `HookFile` and `TextFile` tie the structure to a file, `TextDoc` clashes with
+the documentation meaning of "doc", `TextBlock` clashes with the BEGIN/END "block", `TextLines`
+says only how the text is stored; `TextBuffer` says it is editable text in memory with a record of
+its original state.
+
+---
+
 ## Detection API and `bids-inject` integration
 
 Three small functions in `annex_hooks.py`, all **never raise** for a missing directory, a

@@ -73,6 +73,20 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       lines exist; empty set otherwise; never raises
   - [x] `_has_line(text, marker)` module-private helper, takes the whole marker (`BEGIN <TOKEN>`)
 
+## Text buffer structure — `src/reprostim/bids/annex_hooks.py`
+
+- [x] `TextBuffer` dataclass structure: `lines` (line endings kept), `original`; no path, no
+      `separator`, no `exists`
+- [x] `TextBuffer(text: Optional[str] = None)` constructor: splits on `\n` only, keeps endings,
+      stores the text in `original` (tests in `tests/bids/test_annex_hooks.py`)
+- [x] `TextBuffer.find_marker(marker, start_line=1, comment="#") -> int`: 1-based line number,
+      `-1` when not found, first match only, `start_line` inclusive, line ending ignored (tests in
+      `tests/bids/test_annex_hooks.py`)
+- [ ] Move `_has_line` / `get_installed_scenarios` onto `find_marker` (and require `END` after
+      `BEGIN`): not done yet, `_has_line(text, marker)` is unchanged
+- [ ] Functions that use it (load, save, find marker lines, patch a scenario block): not decided,
+      not written
+
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
 - [x] `pre-commit-annex` — default hook (shebang + header comment, no logic), shellcheck-clean

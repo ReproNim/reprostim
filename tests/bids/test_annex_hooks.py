@@ -5,6 +5,7 @@
 """Tests for ``reprostim.bids.annex_hooks`` (stub: only the public API
 surface is covered until the logic is implemented, issue #287)."""
 
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from reprostim.bids.annex_hooks import (
     TOKEN_NO_ACTION,
     TOKEN_VIDEOS_CURATION,
     Scenario,
+    TextBuffer,
     _has_line,
     do_main,
     get_git_hooks_path,
@@ -589,3 +591,219 @@ def test_installed_scenarios_do_not_imply_each_other(git_repo):
 def test_not_installed_no_action(git_repo, text):
     _write_hook(git_repo, text)
     assert Scenario.NO_ACTION not in get_installed_scenarios(git_repo)
+
+
+# ---------------------------------------------------------------------------
+# TextBuffer structure
+# ---------------------------------------------------------------------------
+
+
+def test_text_buffer_default_is_empty():
+    for tb in (TextBuffer(), TextBuffer(None), TextBuffer("")):
+        assert tb.lines == []
+        assert tb.original == ""
+
+
+@pytest.mark.parametrize(
+    "text,lines",
+    [
+        ("\n", ["\n"]),
+        ("a", ["a"]),
+        ("a\n", ["a\n"]),
+        ("a\nb", ["a\n", "b"]),
+        ("a\n\nb\n", ["a\n", "\n", "b\n"]),
+        ("a\r\nb\r\n", ["a\r\n", "b\r\n"]),  # \r\n stays in the line
+        ("a\r\nb\nc", ["a\r\n", "b\n", "c"]),  # mixed endings
+        ("a\x0cb\nc\n", ["a\x0cb\n", "c\n"]),  # only \n ends a line
+        ("a\u2028b\n", ["a\u2028b\n"]),
+        ("\n\n", ["\n", "\n"]),
+    ],
+)
+def test_text_buffer_splits_lines_keeping_endings(text, lines):
+    tb = TextBuffer(text)
+    assert tb.lines == lines
+    assert "".join(tb.lines) == text  # lossless round trip
+    assert tb.original == text
+
+
+def test_text_buffer_text_may_be_given_by_keyword():
+    assert TextBuffer(text="a\nb").lines == ["a\n", "b"]
+
+
+def test_text_buffer_lines_are_not_shared_between_instances():
+    a = TextBuffer()
+    b = TextBuffer()
+    a.lines.append("x\n")
+    assert b.lines == []
+
+
+def test_text_buffer_changing_lines_keeps_original():
+    tb = TextBuffer("a\n")
+    tb.lines.append("b\n")
+    assert tb.original == "a\n"
+    assert "".join(tb.lines) != tb.original
+
+
+def test_text_buffer_is_data_only():
+    """TextBuffer holds two fields, a constructor and ``find_marker`` only."""
+    assert [f.name for f in dataclasses.fields(TextBuffer)] == ["lines", "original"]
+    for name in ("load", "save", "patch", "find", "text", "parse", "path", "separator"):
+        assert not hasattr(TextBuffer, name)
+
+
+def test_text_buffer_equality_and_repr():
+    a = TextBuffer("a\n")
+    assert a == TextBuffer("a\n")
+    assert a != TextBuffer("b\n")
+    assert "lines=['a\\n']" in repr(a)
+
+
+# ---------------------------------------------------------------------------
+# TextBuffer.find_marker
+# ---------------------------------------------------------------------------
+
+M = "BEGIN REPROSTIM-VIDEOS-CURATION"
+
+
+def test_find_marker_is_one_based():
+    assert TextBuffer(f"# {M}\n").find_marker(M) == 1
+    assert TextBuffer(f"echo a\n# {M}\necho b\n").find_marker(M) == 2
+    assert TextBuffer(f"a\nb\nc\n# {M}").find_marker(M) == 4
+
+
+def test_find_marker_not_found_is_minus_one():
+    assert TextBuffer().find_marker(M) == -1
+    assert TextBuffer("echo a\n").find_marker(M) == -1
+    # -1 is truthy: callers must compare, not test for truth
+    assert bool(TextBuffer().find_marker(M)) is True
+
+
+def test_find_marker_does_not_change_the_buffer():
+    tb = TextBuffer(f"a\n# {M}\n")
+    tb.find_marker(M)
+    assert tb == TextBuffer(f"a\n# {M}\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"# {M}",
+        f"#{M}",  # no space after the comment prefix
+        f"#   {M}",
+        f"   # {M}",  # indented
+        f"\t# {M}",
+        f"# {M} (do not touch, managed by reprostim)",  # text after the marker
+        f"# {M}\t(do not touch)",  # a tab after the marker
+        f"# {M}   ",  # only spaces after the marker
+    ],
+)
+def test_find_marker_matches(line):
+    assert TextBuffer(line + "\n").find_marker(M) == 1
+    assert TextBuffer(line).find_marker(M) == 1  # no line ending
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"# {M}-X",  # a longer token
+        f"# {M}_X",
+        f"# {M}2",
+        f"# {M}: note",  # only whitespace may follow the marker
+        f"# {M}.",
+        f"# {M})",
+        f"# {M}#",
+        "# BEGIN REPROSTIM-NO-ACTION",  # another token
+        "# END REPROSTIM-VIDEOS-CURATION",  # another marker
+        f"# {M.lower()}",  # case sensitive
+        f"#  {M.replace(' ', '  ')}",  # the marker's own spacing is literal
+        f"echo '# {M}'",  # not at the start of the line
+        f"echo # {M}",
+        f"{M}",  # no comment prefix
+        f"// {M}",  # another comment prefix
+        f"## {M}",  # a second #
+        f"# x {M}",
+        "",
+    ],
+)
+def test_find_marker_does_not_match(line):
+    assert TextBuffer(line + "\n").find_marker(M) == -1
+
+
+def test_find_marker_is_literal_not_a_regex():
+    assert TextBuffer("# BEGIN a.b+c\n").find_marker("BEGIN a.b+c") == 1
+    assert TextBuffer("# BEGIN aXb+c\n").find_marker("BEGIN a.b+c") == -1
+    assert TextBuffer("# BEGIN a\n").find_marker("BEGIN a|b") == -1
+    assert TextBuffer("# x\n").find_marker(".*") == -1
+
+
+def test_find_marker_empty_marker_never_matches():
+    tb = TextBuffer("# x\n#\n\n")
+    assert tb.find_marker("") == -1
+    assert tb.find_marker("", 2) == -1
+    assert TextBuffer().find_marker("") == -1
+
+
+def test_find_marker_first_of_duplicates():
+    tb = TextBuffer(f"a\n# {M}\nb\n# {M}\n")
+    assert tb.find_marker(M) == 2
+
+
+def test_find_marker_start_line():
+    tb = TextBuffer(f"# {M}\necho\n# {M}\n")  # lines 1 and 3
+    assert tb.find_marker(M, 1) == 1
+    assert tb.find_marker(M, 2) == 3
+    assert tb.find_marker(M, 3) == 3  # inclusive
+    assert tb.find_marker(M, 4) == -1
+    assert tb.find_marker(M, 99) == -1
+
+
+@pytest.mark.parametrize("start", [0, -1, -99])
+def test_find_marker_start_line_below_one_means_from_the_start(start):
+    assert TextBuffer(f"# {M}\n").find_marker(M, start) == 1
+
+
+def test_find_marker_end_after_begin():
+    """The block lookup: the END is searched after the BEGIN."""
+    tb = TextBuffer("# END X\necho\n# BEGIN X\nbody\n# END X\n")
+    begin = tb.find_marker("BEGIN X")
+    assert begin == 3
+    assert tb.find_marker("END X", begin + 1) == 5
+    assert tb.find_marker("END X") == 1  # without start_line the first END
+    assert TextBuffer("# BEGIN X\n").find_marker("END X", 2) == -1
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_find_marker_ignores_the_line_ending(ending):
+    tb = TextBuffer(f"a{ending}# {M}{ending}b{ending}")
+    assert tb.find_marker(M) == 2
+
+
+def test_find_marker_custom_comment_prefix():
+    tb = TextBuffer(f"// {M}\n# {M}\n; {M}\n")
+    assert tb.find_marker(M, comment="//") == 1
+    assert tb.find_marker(M, comment="#") == 2
+    assert tb.find_marker(M, comment=";") == 3
+    assert tb.find_marker(M) == 2  # the default is #
+    assert tb.find_marker(M, comment="--") == -1
+
+
+def test_find_marker_comment_prefix_is_literal():
+    assert TextBuffer(".. X\n").find_marker("X", comment="..") == 1
+    assert TextBuffer("xx X\n").find_marker("X", comment="..") == -1  # . is not any
+    assert TextBuffer("a X\n").find_marker("X", comment="a") == 1
+    assert TextBuffer("(a) X\n").find_marker("X", comment="(a)") == 1
+
+
+def test_find_marker_uses_the_current_lines():
+    tb = TextBuffer("echo\n")
+    assert tb.find_marker(M) == -1
+    tb.lines.append(f"# {M}\n")  # a change of lines, not of original
+    assert tb.find_marker(M) == 2
+
+
+def test_find_marker_works_on_the_packaged_templates():
+    text = (ASSETS_DIR / "pre-commit-annex.videos-curation.template").read_text()
+    tb = TextBuffer(text)
+    assert tb.find_marker("BEGIN REPROSTIM-VIDEOS-CURATION") == 1
+    assert tb.find_marker("END REPROSTIM-VIDEOS-CURATION") == len(tb.lines)
+    assert tb.find_marker("BEGIN REPROSTIM-NO-ACTION") == -1
