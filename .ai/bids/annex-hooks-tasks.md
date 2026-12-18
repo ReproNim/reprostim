@@ -87,6 +87,13 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `tests/bids/test_annex_hooks.py`)
 - [x] `get_installed_scenarios` moved onto `TextBuffer` and `_has_block` (`END` must be after
       `BEGIN`); the text-based `_has_line` and its tests are removed
+- [x] `TextBuffer.patch(begin, end, text) -> Tuple[int, int]`: 1-based inclusive range, multiline
+      text, a missing final `\n` is appended, empty text removes the lines, returns the new
+      `(begin, end)`; replaces existing lines only (no insert, no append), `ValueError` for any
+      other range (tests in `tests/bids/test_annex_hooks.py`)
+- [x] `TextBuffer.append(text) -> Tuple[int, int]`: appends after the last line, own implementation,
+      a last line without an ending gets one first, empty text changes nothing, returns the
+      appended `(begin, end)` (tests in `tests/bids/test_annex_hooks.py`)
 - [ ] Functions that use it (load, save, find marker lines, patch a scenario block): not decided,
       not written
 

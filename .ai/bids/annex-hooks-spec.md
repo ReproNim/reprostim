@@ -265,7 +265,7 @@ and tested; the installer and the exclusivity rule are not.
 
 ## Text buffer structure
 
-`TextBuffer` in `annex_hooks.py` is a **data structure with a constructor and one search method**: text held in
+`TextBuffer` in `annex_hooks.py` is a **data structure with a constructor, a search method and two edit methods (`patch`, `append`)**: text held in
 memory as lines, with the original text to detect changes. It is a standard-library
 `@dataclass(init=False)` (generated `==` and `repr`, a hand-written `__init__`). It has **no file
 path**, so a test or a dry-run builds one from a string and never touches the disk; the path is an
@@ -308,6 +308,40 @@ none (`-1` is truthy: callers compare with `> 0`, never test for truth).
   what counts as installed) stays in module functions that take the buffer.
 - It replaced the old text-based `_has_line(text, marker)` (removed); `get_installed_scenarios`
   detects blocks with it through `_has_block`.
+
+### `patch`
+
+`TextBuffer.patch(begin, end, text) -> Tuple[int, int]` replaces the **existing** lines
+`begin..end` with `text` and returns the **new** `(begin, end)` of the replaced lines. All line
+numbers are **1-based** and **inclusive**; `text` may have any number of lines. It only replaces:
+adding lines at the end is `append`, and there is no insert in the middle.
+
+- **Text ending:** a text that does not end with `\n` gets one appended, so the next line is never
+  glued to it; a text that already ends with `\n` is kept as it is (no extra empty line); other
+  line endings inside the text (`\r\n`) are kept. The text is split on `\n` only.
+- **Empty text** removes the lines and returns the empty range `(begin, begin - 1)`. A text that
+  is just `\n` is one empty line.
+- **Return value:** `(begin, begin + new_line_count - 1)`; `begin` never changes, so the result
+  can be passed to the next `patch` to replace the same lines again, and a patch of a block found
+  by `_find_block` gives the new block position.
+- **Invalid range** (not `1 <= begin <= end <= len(lines)`, so an empty buffer, an empty range
+  `end < begin`, and the append position `begin == len + 1` are all invalid) raises `ValueError`
+  and changes nothing. `original` is never changed; `lines` is changed in place.
+- It is the primitive that the scenario patch will use: replace the lines of the first block, or
+  append the template when there is no block.
+
+### `append`
+
+`TextBuffer.append(text) -> Tuple[int, int]` appends `text` after the last line and returns the
+1-based `(begin, end)` of the appended lines. It has its own implementation (`extend` of the new
+lines, no range arithmetic) with the same text-ending rule as `patch`:
+
+- a text that does not end with `\n` gets one (a text that does is kept as it is);
+- when the last line has **no ending**, it gets one first, so the text starts on a new line;
+- an **empty text changes nothing** (no ending is added to the last line) and returns the
+  empty range `(len + 1, len)`;
+- two appends give consecutive ranges, and the returned range can be passed to `patch` to
+  replace the appended lines.
 
 ### Blocks: `_find_block` and `_has_block`
 

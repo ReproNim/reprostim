@@ -595,9 +595,9 @@ def test_text_buffer_changing_lines_keeps_original():
 
 
 def test_text_buffer_is_data_only():
-    """TextBuffer holds two fields, a constructor and ``find_marker`` only."""
+    """TextBuffer holds two fields, a constructor and a few methods."""
     assert [f.name for f in dataclasses.fields(TextBuffer)] == ["lines", "original"]
-    for name in ("load", "save", "patch", "find", "text", "parse", "path", "separator"):
+    for name in ("load", "save", "find", "text", "parse", "path", "separator"):
         assert not hasattr(TextBuffer, name)
 
 
@@ -1036,3 +1036,269 @@ def test_installed_hook_without_trailing_newline(git_repo):
         git_repo, f"# BEGIN {TOKEN_NO_ACTION}\n# END {TOKEN_NO_ACTION}"
     )  # the last line has no ending
     assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
+
+
+# ---------------------------------------------------------------------------
+# TextBuffer.patch
+# ---------------------------------------------------------------------------
+
+
+def _text(tb):
+    return "".join(tb.lines)
+
+
+def test_patch_replaces_lines_with_multiline_text():
+    tb = TextBuffer("a\nb\nc\nd\n")
+    assert tb.patch(2, 3, "X\nY\nZ\n") == (2, 4)  # 2 lines became 3
+    assert _text(tb) == "a\nX\nY\nZ\nd\n"
+
+
+def test_patch_same_size_smaller_and_larger():
+    tb = TextBuffer("a\nb\nc\n")
+    assert tb.patch(2, 2, "B\n") == (2, 2)
+    assert tb.patch(1, 3, "only\n") == (1, 1)  # shrinks
+    assert _text(tb) == "only\n"
+    assert tb.patch(1, 1, "1\n2\n3\n4\n") == (1, 4)  # grows
+    assert _text(tb) == "1\n2\n3\n4\n"
+
+
+def test_patch_first_and_last_line():
+    tb = TextBuffer("a\nb\nc\n")
+    assert tb.patch(1, 1, "A\n") == (1, 1)
+    assert tb.patch(3, 3, "C\n") == (3, 3)
+    assert _text(tb) == "A\nb\nC\n"
+
+
+def test_patch_whole_buffer():
+    tb = TextBuffer("a\nb\n")
+    assert tb.patch(1, 2, "x\ny\nz\n") == (1, 3)
+    assert _text(tb) == "x\ny\nz\n"
+
+
+def test_patch_appends_a_newline_to_the_text():
+    tb = TextBuffer("a\nb\nc\n")
+    assert tb.patch(2, 2, "B") == (2, 2)
+    assert _text(tb) == "a\nB\nc\n"  # the next line is not glued
+    assert tb.patch(2, 2, "x\ny") == (2, 3)  # only the last line needs it
+    assert _text(tb) == "a\nx\ny\nc\n"
+
+
+def test_patch_keeps_a_text_that_already_ends_with_newline():
+    tb = TextBuffer("a\nb\n")
+    tb.patch(2, 2, "B\n")
+    assert _text(tb) == "a\nB\n"  # no empty line is added
+
+
+def test_patch_text_with_only_a_newline_is_one_empty_line():
+    tb = TextBuffer("a\nb\n")
+    assert tb.patch(2, 2, "\n") == (2, 2)
+    assert _text(tb) == "a\n\n"
+
+
+def test_patch_keeps_other_line_endings_of_the_text():
+    tb = TextBuffer("a\nb\n")
+    assert tb.patch(1, 1, "x\r\ny\r\n") == (1, 2)
+    assert _text(tb) == "x\r\ny\r\nb\n"
+    tb.patch(3, 3, "z\r")  # a bare \r at the end still gets a \n
+    assert _text(tb) == "x\r\ny\r\nz\r\n"
+
+
+def test_patch_text_is_split_on_newline_only():
+    tb = TextBuffer("a\n")
+    assert tb.patch(1, 1, "x\x0cy\u2028z\n") == (1, 1)
+    assert tb.lines == ["x\x0cy\u2028z\n"]
+
+
+def test_patch_empty_text_removes_the_lines():
+    tb = TextBuffer("a\nb\nc\n")
+    assert tb.patch(2, 2, "") == (2, 1)  # an empty range
+    assert _text(tb) == "a\nc\n"
+    assert tb.patch(1, 2, "") == (1, 0)
+    assert _text(tb) == ""
+
+
+def test_patch_replaces_a_last_line_without_ending():
+    tb = TextBuffer("a\nb")
+    assert tb.patch(2, 2, "B") == (2, 2)
+    assert _text(tb) == "a\nB\n"
+    tb = TextBuffer("a\nb")
+    assert tb.patch(1, 2, "") == (1, 0)
+    assert _text(tb) == ""
+
+
+def test_patch_does_not_change_original():
+    tb = TextBuffer("a\nb\n")
+    tb.patch(1, 1, "X\n")
+    assert tb.original == "a\nb\n"
+    assert _text(tb) != tb.original
+
+
+@pytest.mark.parametrize(
+    "begin,end",
+    [
+        (0, 0),
+        (-1, 1),
+        (0, 3),
+        (1, 4),
+        (2, 99),
+        (2, 1),  # an empty range: insert is not supported
+        (3, 2),
+        (4, 3),  # the append position: use append()
+        (4, 4),
+        (5, 4),
+    ],
+)
+def test_patch_invalid_range_raises_and_changes_nothing(begin, end):
+    tb = TextBuffer("a\nb\nc\n")
+    with pytest.raises(ValueError):
+        tb.patch(begin, end, "X\n")
+    assert _text(tb) == "a\nb\nc\n"
+    assert tb.original == "a\nb\nc\n"
+
+
+def test_patch_invalid_range_on_an_empty_buffer():
+    tb = TextBuffer()
+    for begin, end in [(0, 0), (1, 0), (1, 1), (2, 1)]:
+        with pytest.raises(ValueError):
+            tb.patch(begin, end, "X\n")
+    assert tb.lines == []
+
+
+def test_patch_returned_range_can_be_patched_again():
+    """The returned range is the new lines, so a second patch can replace them."""
+    tb = TextBuffer("a\nb\nc\n")
+    begin, end = tb.patch(2, 2, "x\ny\nz\n")
+    assert (begin, end) == (2, 4)
+    begin, end = tb.patch(begin, end, "only\n")
+    assert (begin, end) == (2, 2)
+    assert _text(tb) == "a\nonly\nc\n"
+
+
+def test_patch_the_block_found_by_find_block():
+    tb = TextBuffer("#!/bin/sh\n" + BEGIN_LINE + "old\n" + END_LINE + "echo after\n")
+    begin, end = _find_block(tb, TOKEN_VIDEOS_CURATION)
+    new_begin, new_end = tb.patch(begin, end, "# BEGIN X\nnew\n# END X\n")
+    assert (new_begin, new_end) == (2, 4)
+    assert _text(tb) == "#!/bin/sh\n# BEGIN X\nnew\n# END X\necho after\n"
+    assert _find_block(tb, TOKEN_VIDEOS_CURATION) is None
+    assert _find_block(tb, "X") == (2, 4)
+
+
+def test_patch_with_the_same_text_is_a_no_op():
+    text = "a\n" + BEGIN_LINE + END_LINE + "b\n"
+    tb = TextBuffer(text)
+    begin, end = _find_block(tb, TOKEN_VIDEOS_CURATION)
+    assert tb.patch(begin, end, BEGIN_LINE + END_LINE) == (begin, end)
+    assert _text(tb) == text
+
+
+# ---------------------------------------------------------------------------
+# TextBuffer.append
+# ---------------------------------------------------------------------------
+
+
+def test_append_to_an_empty_buffer():
+    tb = TextBuffer()
+    assert tb.append("x\ny\n") == (1, 2)
+    assert _text(tb) == "x\ny\n"
+
+
+def test_append_after_the_last_line():
+    tb = TextBuffer("a\nb\n")
+    assert tb.append("X\n") == (3, 3)
+    assert _text(tb) == "a\nb\nX\n"
+
+
+def test_append_multiline_text():
+    tb = TextBuffer("a\n")
+    assert tb.append("x\ny\nz\n") == (2, 4)
+    assert _text(tb) == "a\nx\ny\nz\n"
+
+
+def test_append_adds_a_newline_to_the_text():
+    tb = TextBuffer("a\n")
+    assert tb.append("x\ny") == (2, 3)
+    assert _text(tb) == "a\nx\ny\n"
+    assert tb.append("z") == (4, 4)
+    assert _text(tb) == "a\nx\ny\nz\n"  # the next append starts on a new line
+
+
+def test_append_adds_an_ending_to_a_last_line_without_one():
+    tb = TextBuffer("a\nb")
+    assert tb.append("X") == (3, 3)
+    assert _text(tb) == "a\nb\nX\n"  # b got its ending, so X is not glued to it
+    assert tb.lines == ["a\n", "b\n", "X\n"]
+
+
+def test_append_keeps_a_text_that_ends_with_newline():
+    tb = TextBuffer("a\n")
+    tb.append("X\n")
+    assert _text(tb) == "a\nX\n"  # no empty line is added
+
+
+def test_append_text_with_only_a_newline_is_one_empty_line():
+    tb = TextBuffer("a\n")
+    assert tb.append("\n") == (2, 2)
+    assert _text(tb) == "a\n\n"
+
+
+def test_append_empty_text_changes_nothing():
+    tb = TextBuffer("a\nb")
+    assert tb.append("") == (3, 2)  # an empty range
+    assert _text(tb) == "a\nb"
+    empty = TextBuffer()
+    assert empty.append("") == (1, 0)
+    assert empty.lines == []
+
+
+def test_append_keeps_other_line_endings_of_the_text():
+    tb = TextBuffer("a\r\n")
+    assert tb.append("x\r\ny\r\n") == (2, 3)
+    assert _text(tb) == "a\r\nx\r\ny\r\n"
+    tb.append("z\r")  # a bare \r at the end still gets a \n
+    assert _text(tb) == "a\r\nx\r\ny\r\nz\r\n"
+
+
+def test_append_twice_gives_consecutive_ranges():
+    tb = TextBuffer("a\n")
+    assert tb.append("b\nc\n") == (2, 3)
+    assert tb.append("d\n") == (4, 4)
+    assert _text(tb) == "a\nb\nc\nd\n"
+
+
+def test_append_does_not_change_original():
+    tb = TextBuffer("a\n")
+    tb.append("b\n")
+    assert tb.original == "a\n"
+    assert _text(tb) != tb.original
+
+
+def test_append_returned_range_can_be_patched_again():
+    tb = TextBuffer("a\n")
+    begin, end = tb.append("x\ny\n")
+    assert tb.patch(begin, end, "only\n") == (2, 2)
+    assert _text(tb) == "a\nonly\n"
+
+
+def test_append_a_packaged_template_makes_a_block():
+    default = (ASSETS_DIR / "pre-commit-annex").read_text()
+    vc = (ASSETS_DIR / "pre-commit-annex.videos-curation.template").read_text()
+    na = (ASSETS_DIR / "pre-commit-annex.no-action.template").read_text()
+    tb = TextBuffer(default)
+    n = len(tb.lines)
+    first = tb.append(vc)
+    second = tb.append(na)
+    assert first == (n + 1, n + len(TextBuffer(vc).lines))
+    assert second[0] == first[1] + 1
+    assert _text(tb) == default + vc + na
+    assert _find_block(tb, TOKEN_VIDEOS_CURATION) == first
+    assert _find_block(tb, TOKEN_NO_ACTION) == second
+
+
+def test_append_a_template_to_a_hook_without_a_final_newline():
+    template = (ASSETS_DIR / "pre-commit-annex.no-action.template").read_text()
+    tb = TextBuffer("#!/bin/sh\necho foreign")
+    begin, end = tb.append(template)
+    assert (begin, end) == (3, 2 + len(TextBuffer(template).lines))
+    assert _text(tb) == "#!/bin/sh\necho foreign\n" + template
+    assert _find_block(tb, TOKEN_NO_ACTION) == (begin, end)

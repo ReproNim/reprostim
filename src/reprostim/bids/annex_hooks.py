@@ -60,8 +60,13 @@ class TextBuffer:
         :param text: Initial text, ``None`` or empty for an empty buffer.
         """
         text = text or ""
-        self.lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+        self.lines = self._split(text)
         self.original = text
+
+    @staticmethod
+    def _split(text: str) -> List[str]:
+        """Split text into lines on ``\\n`` only, every line keeps its ending."""
+        return re.findall(r"[^\n]*\n|[^\n]+", text)
 
     def find_marker(self, marker: str, start_line: int = 1, comment: str = "#") -> int:
         """Find the first 1-based line-no that holds the marker in a comment.
@@ -91,6 +96,45 @@ class TextBuffer:
             if not rest or rest[0].isspace():
                 return line_no
         return -1
+
+    def patch(self, begin: int, end: int, text: str) -> Tuple[int, int]:
+        """Replace lines ``begin..end`` with the text, which may be multiline.
+
+        :param begin: 1-based first line to replace.
+        :param end: 1-based last line to replace, inclusive.
+        :param text: New text, any number of lines.
+        :return: 1-based ``(begin, end)`` of the new lines, an empty range
+            ``end == begin - 1`` when the text is empty.
+        :raises ValueError: When the range is outside of the lines, nothing
+            is changed.
+        """
+        n = len(self.lines)
+        if not (1 <= begin <= end <= n):
+            raise ValueError(f"invalid line range {begin}..{end} of {n} lines")
+        new_lines = self._split(text)
+        if new_lines and not new_lines[-1].endswith("\n"):
+            new_lines[-1] += "\n"
+        first = begin - 1
+        self.lines[first:end] = new_lines
+        return begin, begin + len(new_lines) - 1
+
+    def append(self, text: str) -> Tuple[int, int]:
+        """Append the text, which may be multiline, after the last line.
+
+        :param text: Text to append, any number of lines.
+        :return: 1-based ``(begin, end)`` of the appended lines, an empty range
+            ``end == begin - 1`` when the text is empty.
+        """
+        begin = len(self.lines) + 1
+        new_lines = self._split(text)
+        if not new_lines:
+            return begin, begin - 1
+        if not new_lines[-1].endswith("\n"):
+            new_lines[-1] += "\n"
+        if self.lines and not self.lines[-1].endswith("\n"):
+            self.lines[-1] += "\n"
+        self.lines.extend(new_lines)
+        return begin, len(self.lines)
 
 
 def _find_block(
