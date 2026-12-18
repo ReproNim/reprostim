@@ -64,6 +64,11 @@ class TextBuffer:
         self.lines = self._split(text)
         self.original = text
 
+    @property
+    def text(self) -> str:
+        """Current text, the lines joined. Read-only, computed from ``lines``."""
+        return "".join(self.lines)
+
     @staticmethod
     def _split(text: str) -> List[str]:
         """Split text into lines on ``\\n`` only, every line keeps its ending."""

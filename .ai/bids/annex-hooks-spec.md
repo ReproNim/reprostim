@@ -280,8 +280,16 @@ git see as lines.
 
 | Field | Meaning |
 |---|---|
-| `lines: List[str]` | Current content split into lines **with their line endings kept**; the only stored copy of the current text (no separate `text` field, it would drift from `lines`) |
+| `lines: List[str]` | Current content split into lines **with their line endings kept**; the only stored copy of the current text (no stored `text` field, it would drift from `lines`, see the `text` property below) |
 | `original: str` | The text as given to the constructor, to tell whether it changed and for a dry-run diff; it does not follow later changes of `lines` |
+
+### `text`
+
+`TextBuffer.text` is a **read-only property**: the current text, `"".join(lines)`. It is computed
+on every access, so it can never drift from `lines` (and it is not a dataclass field: `==`, `repr`
+and the field list do not include it). Assigning to it raises `AttributeError`. `TextBuffer(t).text
+== t` for any `t`, so it is the constructor's inverse; after edits, `buf.text != buf.original`
+tells whether the text changed. It is linear in the size of the text, which is nothing for a hook.
 
 ### `find_marker`
 

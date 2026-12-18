@@ -597,10 +597,80 @@ def test_text_buffer_changing_lines_keeps_original():
 
 
 def test_text_buffer_is_data_only():
-    """TextBuffer holds two fields, a constructor and a few methods."""
+    """TextBuffer holds two fields, a constructor, ``text`` and a few methods."""
     assert [f.name for f in dataclasses.fields(TextBuffer)] == ["lines", "original"]
-    for name in ("load", "save", "find", "text", "parse", "path", "separator"):
+    for name in ("load", "save", "find", "parse", "path", "separator"):
         assert not hasattr(TextBuffer, name)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "a",
+        "a\n",
+        "a\nb",
+        "a\r\nb\nc",
+        "a\x0cb\n\u2028\n",
+        "\n\n",
+    ],
+)
+def test_text_buffer_text_is_the_constructor_text(text):
+    tb = TextBuffer(text)
+    assert tb.text == text
+    assert tb.text == tb.original
+    assert isinstance(tb.text, str)
+
+
+def test_text_buffer_text_of_an_empty_buffer():
+    assert TextBuffer().text == ""
+    assert TextBuffer(None).text == ""
+
+
+def test_text_buffer_text_follows_the_lines():
+    tb = TextBuffer("a\n")
+    tb.lines.append("b\n")
+    assert tb.text == "a\nb\n"
+    assert tb.original == "a\n"  # original does not follow
+    tb.lines.clear()
+    assert tb.text == ""
+
+
+def test_text_buffer_text_follows_replace_and_append():
+    tb = TextBuffer("a\nb\nc")
+    tb.replace(2, 2, "X\nY")
+    assert tb.text == "a\nX\nY\nc"
+    tb.append("Z")
+    assert tb.text == "a\nX\nY\nc\nZ\n"
+
+
+def test_text_buffer_text_is_read_only():
+    tb = TextBuffer("a\n")
+    with pytest.raises(AttributeError):
+        tb.text = "other\n"
+    assert tb.text == "a\n"
+    assert tb.lines == ["a\n"]
+
+
+def test_text_buffer_text_is_not_a_field():
+    """It is computed, so equality, repr and the field list do not include it."""
+    assert "text" not in [f.name for f in dataclasses.fields(TextBuffer)]
+    assert "text=" not in repr(TextBuffer("a\n"))
+    assert TextBuffer("a\n") == TextBuffer("a\n")
+
+
+def test_text_buffer_text_does_not_change_the_buffer():
+    tb = TextBuffer("a\nb")
+    _ = tb.text
+    assert tb.lines == ["a\n", "b"]
+    assert tb.original == "a\nb"
+
+
+def test_text_buffer_text_tells_a_change_from_the_original():
+    tb = TextBuffer("a\n")
+    assert tb.text == tb.original
+    tb.append("b\n")
+    assert tb.text != tb.original
 
 
 def test_text_buffer_equality_and_repr():
@@ -1046,7 +1116,7 @@ def test_installed_hook_without_trailing_newline(git_repo):
 
 
 def _text(tb):
-    return "".join(tb.lines)
+    return tb.text
 
 
 def test_replace_replaces_lines_with_multiline_text():

@@ -79,6 +79,8 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `separator`, no `exists`
 - [x] `TextBuffer(text: Optional[str] = None)` constructor: splits on `\n` only, keeps endings,
       stores the text in `original` (tests in `tests/bids/test_annex_hooks.py`)
+- [x] `TextBuffer.text` read-only property: the lines joined, computed on access, not a field,
+      assigning raises `AttributeError` (tests in `tests/bids/test_annex_hooks.py`)
 - [x] `TextBuffer.find_marker(marker, start_line=1, comment="#") -> int`: 1-based line number,
       `-1` when not found, first match only, `start_line` inclusive, line ending ignored (tests in
       `tests/bids/test_annex_hooks.py`)
