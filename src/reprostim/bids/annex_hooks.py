@@ -97,7 +97,7 @@ class TextBuffer:
                 return line_no
         return -1
 
-    def patch(self, begin: int, end: int, text: str) -> Tuple[int, int]:
+    def replace(self, begin: int, end: int, text: str) -> Tuple[int, int]:
         """Replace lines ``begin..end`` with the text, which may be multiline.
 
         :param begin: 1-based first line to replace.

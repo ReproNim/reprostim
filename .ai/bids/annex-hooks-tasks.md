@@ -87,7 +87,8 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `tests/bids/test_annex_hooks.py`)
 - [x] `get_installed_scenarios` moved onto `TextBuffer` and `_has_block` (`END` must be after
       `BEGIN`); the text-based `_has_line` and its tests are removed
-- [x] `TextBuffer.patch(begin, end, text) -> Tuple[int, int]`: 1-based inclusive range, multiline
+- [x] `TextBuffer.replace(begin, end, text) -> Tuple[int, int]` (was `patch`; `patch_*` is kept
+      for the scenario-level function): 1-based inclusive range, multiline
       text, a missing final `\n` is appended, empty text removes the lines, returns the new
       `(begin, end)`; replaces existing lines only (no insert, no append), `ValueError` for any
       other range (tests in `tests/bids/test_annex_hooks.py`)

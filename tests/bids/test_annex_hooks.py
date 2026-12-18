@@ -1039,7 +1039,7 @@ def test_installed_hook_without_trailing_newline(git_repo):
 
 
 # ---------------------------------------------------------------------------
-# TextBuffer.patch
+# TextBuffer.replace
 # ---------------------------------------------------------------------------
 
 
@@ -1047,88 +1047,88 @@ def _text(tb):
     return "".join(tb.lines)
 
 
-def test_patch_replaces_lines_with_multiline_text():
+def test_replace_replaces_lines_with_multiline_text():
     tb = TextBuffer("a\nb\nc\nd\n")
-    assert tb.patch(2, 3, "X\nY\nZ\n") == (2, 4)  # 2 lines became 3
+    assert tb.replace(2, 3, "X\nY\nZ\n") == (2, 4)  # 2 lines became 3
     assert _text(tb) == "a\nX\nY\nZ\nd\n"
 
 
-def test_patch_same_size_smaller_and_larger():
+def test_replace_same_size_smaller_and_larger():
     tb = TextBuffer("a\nb\nc\n")
-    assert tb.patch(2, 2, "B\n") == (2, 2)
-    assert tb.patch(1, 3, "only\n") == (1, 1)  # shrinks
+    assert tb.replace(2, 2, "B\n") == (2, 2)
+    assert tb.replace(1, 3, "only\n") == (1, 1)  # shrinks
     assert _text(tb) == "only\n"
-    assert tb.patch(1, 1, "1\n2\n3\n4\n") == (1, 4)  # grows
+    assert tb.replace(1, 1, "1\n2\n3\n4\n") == (1, 4)  # grows
     assert _text(tb) == "1\n2\n3\n4\n"
 
 
-def test_patch_first_and_last_line():
+def test_replace_first_and_last_line():
     tb = TextBuffer("a\nb\nc\n")
-    assert tb.patch(1, 1, "A\n") == (1, 1)
-    assert tb.patch(3, 3, "C\n") == (3, 3)
+    assert tb.replace(1, 1, "A\n") == (1, 1)
+    assert tb.replace(3, 3, "C\n") == (3, 3)
     assert _text(tb) == "A\nb\nC\n"
 
 
-def test_patch_whole_buffer():
+def test_replace_whole_buffer():
     tb = TextBuffer("a\nb\n")
-    assert tb.patch(1, 2, "x\ny\nz\n") == (1, 3)
+    assert tb.replace(1, 2, "x\ny\nz\n") == (1, 3)
     assert _text(tb) == "x\ny\nz\n"
 
 
-def test_patch_appends_a_newline_to_the_text():
+def test_replace_appends_a_newline_to_the_text():
     tb = TextBuffer("a\nb\nc\n")
-    assert tb.patch(2, 2, "B") == (2, 2)
+    assert tb.replace(2, 2, "B") == (2, 2)
     assert _text(tb) == "a\nB\nc\n"  # the next line is not glued
-    assert tb.patch(2, 2, "x\ny") == (2, 3)  # only the last line needs it
+    assert tb.replace(2, 2, "x\ny") == (2, 3)  # only the last line needs it
     assert _text(tb) == "a\nx\ny\nc\n"
 
 
-def test_patch_keeps_a_text_that_already_ends_with_newline():
+def test_replace_keeps_a_text_that_already_ends_with_newline():
     tb = TextBuffer("a\nb\n")
-    tb.patch(2, 2, "B\n")
+    tb.replace(2, 2, "B\n")
     assert _text(tb) == "a\nB\n"  # no empty line is added
 
 
-def test_patch_text_with_only_a_newline_is_one_empty_line():
+def test_replace_text_with_only_a_newline_is_one_empty_line():
     tb = TextBuffer("a\nb\n")
-    assert tb.patch(2, 2, "\n") == (2, 2)
+    assert tb.replace(2, 2, "\n") == (2, 2)
     assert _text(tb) == "a\n\n"
 
 
-def test_patch_keeps_other_line_endings_of_the_text():
+def test_replace_keeps_other_line_endings_of_the_text():
     tb = TextBuffer("a\nb\n")
-    assert tb.patch(1, 1, "x\r\ny\r\n") == (1, 2)
+    assert tb.replace(1, 1, "x\r\ny\r\n") == (1, 2)
     assert _text(tb) == "x\r\ny\r\nb\n"
-    tb.patch(3, 3, "z\r")  # a bare \r at the end still gets a \n
+    tb.replace(3, 3, "z\r")  # a bare \r at the end still gets a \n
     assert _text(tb) == "x\r\ny\r\nz\r\n"
 
 
-def test_patch_text_is_split_on_newline_only():
+def test_replace_text_is_split_on_newline_only():
     tb = TextBuffer("a\n")
-    assert tb.patch(1, 1, "x\x0cy\u2028z\n") == (1, 1)
+    assert tb.replace(1, 1, "x\x0cy\u2028z\n") == (1, 1)
     assert tb.lines == ["x\x0cy\u2028z\n"]
 
 
-def test_patch_empty_text_removes_the_lines():
+def test_replace_empty_text_removes_the_lines():
     tb = TextBuffer("a\nb\nc\n")
-    assert tb.patch(2, 2, "") == (2, 1)  # an empty range
+    assert tb.replace(2, 2, "") == (2, 1)  # an empty range
     assert _text(tb) == "a\nc\n"
-    assert tb.patch(1, 2, "") == (1, 0)
+    assert tb.replace(1, 2, "") == (1, 0)
     assert _text(tb) == ""
 
 
-def test_patch_replaces_a_last_line_without_ending():
+def test_replace_replaces_a_last_line_without_ending():
     tb = TextBuffer("a\nb")
-    assert tb.patch(2, 2, "B") == (2, 2)
+    assert tb.replace(2, 2, "B") == (2, 2)
     assert _text(tb) == "a\nB\n"
     tb = TextBuffer("a\nb")
-    assert tb.patch(1, 2, "") == (1, 0)
+    assert tb.replace(1, 2, "") == (1, 0)
     assert _text(tb) == ""
 
 
-def test_patch_does_not_change_original():
+def test_replace_does_not_change_original():
     tb = TextBuffer("a\nb\n")
-    tb.patch(1, 1, "X\n")
+    tb.replace(1, 1, "X\n")
     assert tb.original == "a\nb\n"
     assert _text(tb) != tb.original
 
@@ -1148,47 +1148,47 @@ def test_patch_does_not_change_original():
         (5, 4),
     ],
 )
-def test_patch_invalid_range_raises_and_changes_nothing(begin, end):
+def test_replace_invalid_range_raises_and_changes_nothing(begin, end):
     tb = TextBuffer("a\nb\nc\n")
     with pytest.raises(ValueError):
-        tb.patch(begin, end, "X\n")
+        tb.replace(begin, end, "X\n")
     assert _text(tb) == "a\nb\nc\n"
     assert tb.original == "a\nb\nc\n"
 
 
-def test_patch_invalid_range_on_an_empty_buffer():
+def test_replace_invalid_range_on_an_empty_buffer():
     tb = TextBuffer()
     for begin, end in [(0, 0), (1, 0), (1, 1), (2, 1)]:
         with pytest.raises(ValueError):
-            tb.patch(begin, end, "X\n")
+            tb.replace(begin, end, "X\n")
     assert tb.lines == []
 
 
-def test_patch_returned_range_can_be_patched_again():
-    """The returned range is the new lines, so a second patch can replace them."""
+def test_replace_returned_range_can_be_patched_again():
+    """The returned range is the new lines, so a second replace can replace them."""
     tb = TextBuffer("a\nb\nc\n")
-    begin, end = tb.patch(2, 2, "x\ny\nz\n")
+    begin, end = tb.replace(2, 2, "x\ny\nz\n")
     assert (begin, end) == (2, 4)
-    begin, end = tb.patch(begin, end, "only\n")
+    begin, end = tb.replace(begin, end, "only\n")
     assert (begin, end) == (2, 2)
     assert _text(tb) == "a\nonly\nc\n"
 
 
-def test_patch_the_block_found_by_find_block():
+def test_replace_the_block_found_by_find_block():
     tb = TextBuffer("#!/bin/sh\n" + BEGIN_LINE + "old\n" + END_LINE + "echo after\n")
     begin, end = _find_block(tb, TOKEN_VIDEOS_CURATION)
-    new_begin, new_end = tb.patch(begin, end, "# BEGIN X\nnew\n# END X\n")
+    new_begin, new_end = tb.replace(begin, end, "# BEGIN X\nnew\n# END X\n")
     assert (new_begin, new_end) == (2, 4)
     assert _text(tb) == "#!/bin/sh\n# BEGIN X\nnew\n# END X\necho after\n"
     assert _find_block(tb, TOKEN_VIDEOS_CURATION) is None
     assert _find_block(tb, "X") == (2, 4)
 
 
-def test_patch_with_the_same_text_is_a_no_op():
+def test_replace_with_the_same_text_is_a_no_op():
     text = "a\n" + BEGIN_LINE + END_LINE + "b\n"
     tb = TextBuffer(text)
     begin, end = _find_block(tb, TOKEN_VIDEOS_CURATION)
-    assert tb.patch(begin, end, BEGIN_LINE + END_LINE) == (begin, end)
+    assert tb.replace(begin, end, BEGIN_LINE + END_LINE) == (begin, end)
     assert _text(tb) == text
 
 
@@ -1273,10 +1273,10 @@ def test_append_does_not_change_original():
     assert _text(tb) != tb.original
 
 
-def test_append_returned_range_can_be_patched_again():
+def test_append_returned_range_can_be_replaced_again():
     tb = TextBuffer("a\n")
     begin, end = tb.append("x\ny\n")
-    assert tb.patch(begin, end, "only\n") == (2, 2)
+    assert tb.replace(begin, end, "only\n") == (2, 2)
     assert _text(tb) == "a\nonly\n"
 
 
