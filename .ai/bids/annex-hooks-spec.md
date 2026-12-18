@@ -369,6 +369,30 @@ these markers.
 `get_installed_scenarios` uses `_has_block`: the hook text is put into a `TextBuffer`, and a
 scenario is installed when `_has_block(buf, token)` is true for its token.
 
+### Patching a block: `_patch_block`
+
+`_patch_block(buf, token, template) -> Tuple[int, int]` puts the block of a scenario template
+into the buffer and returns the 1-based `(begin, end)` of the lines the template now occupies.
+`template` is the **file name** of a template in the hook assets folder (for example
+`pre-commit-annex.videos-curation.template`), read through `files("reprostim") / "assets" / "bids"
+/ "annex_hooks"` (`_get_assets_hooks_dir()`, like `_get_assets_bids_dir()` in `bids/inject.py`).
+
+- **Block found** (`_find_block(buf, token)`): its lines are replaced with the template
+  (`TextBuffer.replace`). Only the first block is replaced, there is no duplicate logic.
+- **No block:** the template is appended after the last line (`TextBuffer.append`; a last line
+  without an ending gets one first).
+- **Idempotent:** a second call with the same template returns the same range and leaves the
+  text as it is, so the installer can call it again to update an outdated block.
+- `token` must be the token of the template's own `BEGIN`/`END` lines; it is not checked.
+- A `BEGIN` without a later `END` (a half block) is **not** a block (`_find_block` says `None`),
+  so a new block is appended after it. The half block is left as it is, there is no error and no
+  repair; deciding to refuse it is left to the installer.
+- An unknown template name raises `FileNotFoundError` and changes nothing. `original` is not
+  changed.
+- It is the building block of the installer: copy the default `pre-commit-annex` into a buffer
+  when the file is missing, call it once per requested scenario, write the file when the text
+  differs from `original`.
+
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
 nothing has to be detected or normalized. Code that matches or inserts lines must allow for the

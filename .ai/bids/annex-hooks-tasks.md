@@ -95,7 +95,11 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] `TextBuffer.append(text) -> Tuple[int, int]`: appends after the last line, own implementation,
       a last line without an ending gets one first, empty text changes nothing, returns the
       appended `(begin, end)` (tests in `tests/bids/test_annex_hooks.py`)
-- [ ] Functions that use it (load, save, find marker lines, patch a scenario block): not decided,
+- [x] `_patch_block(buf, token, template) -> Tuple[int, int]` (+ `_get_assets_hooks_dir()`):
+      template is a file name in the hook assets; block found: `replace`, else `append`; returns the
+      range the template occupies; first block only; half block is not a block, so a new one is
+      appended (tests in `tests/bids/test_annex_hooks.py`)
+- [ ] Functions that use it (load, save, the scenario registry, the installer): not decided,
       not written
 
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`

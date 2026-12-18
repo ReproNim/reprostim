@@ -15,6 +15,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from enum import Enum
+from importlib.resources import files
 from typing import Callable, List, Optional, Set, Tuple
 
 # initialize the logger
@@ -162,6 +163,35 @@ def _find_block(
 def _has_block(buf: TextBuffer, token: str) -> bool:
     """Tell whether the text buffer has a block of the token, see ``_find_block``."""
     return _find_block(buf, token) is not None
+
+
+def _get_assets_hooks_dir():
+    """Return the directory of the packaged hook assets (``assets/bids/annex_hooks``).
+
+    :returns: Directory holding the default hook, the scenario templates and
+        the hook scripts.
+    :rtype: importlib.abc.Traversable
+    """
+    return files("reprostim") / "assets" / "bids" / "annex_hooks"
+
+
+def _patch_block(buf: TextBuffer, token: str, template: str) -> Tuple[int, int]:
+    """Put the block of a template into the text buffer, replace existing
+    if it is already there or append new one.
+
+    :param buf: Text buffer, e.g. of a git hook, changed in place.
+    :param token: Token of the block, e.g. ``REPROSTIM-VIDEOS-CURATION``. It
+        must be the token of the BEGIN/END lines of the template.
+    :param template: File name of the template in the hook assets folder,
+        e.g. ``pre-commit-annex.videos-curation.template``.
+    :return: 1-based ``(begin, end)`` of the lines the template now occupies.
+    :raises FileNotFoundError: When there is no such template.
+    """
+    text = (_get_assets_hooks_dir() / template).read_text()
+    block = _find_block(buf, token)
+    if block is None:
+        return buf.append(text)
+    return buf.replace(block[0], block[1], text)
 
 
 def is_annex_dataset(dataset_home: str) -> bool:

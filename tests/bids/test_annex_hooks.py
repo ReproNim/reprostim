@@ -19,7 +19,9 @@ from reprostim.bids.annex_hooks import (
     Scenario,
     TextBuffer,
     _find_block,
+    _get_assets_hooks_dir,
     _has_block,
+    _patch_block,
     do_main,
     get_git_hooks_path,
     get_installed_scenarios,
@@ -1302,3 +1304,146 @@ def test_append_a_template_to_a_hook_without_a_final_newline():
     assert (begin, end) == (3, 2 + len(TextBuffer(template).lines))
     assert _text(tb) == "#!/bin/sh\necho foreign\n" + template
     assert _find_block(tb, TOKEN_NO_ACTION) == (begin, end)
+
+
+# ---------------------------------------------------------------------------
+# _patch_block
+# ---------------------------------------------------------------------------
+
+T_VC = "pre-commit-annex.videos-curation.template"
+T_NA = "pre-commit-annex.no-action.template"
+
+
+def _tpl(name):
+    return (ASSETS_DIR / name).read_text()
+
+
+def _n(text):
+    return len(TextBuffer(text).lines)
+
+
+def test_assets_hooks_dir_has_the_templates():
+    d = _get_assets_hooks_dir()
+    for name in (T_VC, T_NA, "pre-commit-annex", "reprostim-videos-curation"):
+        assert (d / name).is_file()
+
+
+def test_patch_block_appends_when_there_is_no_block():
+    tb = TextBuffer("#!/bin/sh\necho foreign\n")
+    assert _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC) == (3, 2 + _n(_tpl(T_VC)))
+    assert _text(tb) == "#!/bin/sh\necho foreign\n" + _tpl(T_VC)
+
+
+def test_patch_block_to_an_empty_buffer():
+    tb = TextBuffer()
+    assert _patch_block(tb, TOKEN_NO_ACTION, T_NA) == (1, _n(_tpl(T_NA)))
+    assert _text(tb) == _tpl(T_NA)
+
+
+def test_patch_block_appends_after_a_last_line_without_ending():
+    tb = TextBuffer("#!/bin/sh\necho foreign")
+    begin, end = _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    assert begin == 3
+    assert _text(tb) == "#!/bin/sh\necho foreign\n" + _tpl(T_NA)
+    assert _find_block(tb, TOKEN_NO_ACTION) == (begin, end)
+
+
+def test_patch_block_replaces_an_existing_block():
+    old = (
+        f"# BEGIN {TOKEN_VIDEOS_CURATION} (old)\n"
+        "echo old\n"
+        "echo older\n"
+        f"# END {TOKEN_VIDEOS_CURATION}\n"
+    )
+    tb = TextBuffer("#!/bin/sh\necho before\n" + old + "echo after\n")
+    begin, end = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    assert (begin, end) == (3, 2 + _n(_tpl(T_VC)))
+    assert _text(tb) == "#!/bin/sh\necho before\n" + _tpl(T_VC) + "echo after\n"
+    assert _find_block(tb, TOKEN_VIDEOS_CURATION) == (begin, end)
+
+
+def test_patch_block_returns_the_range_the_template_occupies():
+    # the old block is longer than the template: the range shrinks
+    old = BEGIN_LINE + "a\nb\nc\nd\ne\n" + END_LINE
+    tb = TextBuffer("top\n" + old + "bottom\n")
+    begin, end = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    assert begin == 2
+    assert end - begin + 1 == _n(_tpl(T_VC))
+    assert tb.lines[-1] == "bottom\n"
+    first = begin - 1
+    assert tb.lines[first:end] == TextBuffer(_tpl(T_VC)).lines
+
+
+def test_patch_block_is_idempotent():
+    tb = TextBuffer("#!/bin/sh\n")
+    first = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    once = _text(tb)
+    assert _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC) == first
+    assert _text(tb) == once  # the same range, the same text, no second block
+
+
+def test_patch_block_keeps_content_around_the_block():
+    default = _tpl("pre-commit-annex")
+    tb = TextBuffer(default + "echo mid\n")
+    _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    tb.append("echo end\n")
+    _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)  # replace in the middle
+    assert _text(tb) == default + "echo mid\n" + _tpl(T_VC) + "echo end\n"
+
+
+def test_patch_block_two_scenarios_side_by_side():
+    tb = TextBuffer(_tpl("pre-commit-annex"))
+    vc = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    na = _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    assert na[0] == vc[1] + 1
+    # patching one again does not move or change the other
+    assert _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC) == vc
+    assert _find_block(tb, TOKEN_NO_ACTION) == na
+    assert _text(tb) == _tpl("pre-commit-annex") + _tpl(T_VC) + _tpl(T_NA)
+
+
+def test_patch_block_only_the_first_block_is_replaced():
+    block = BEGIN_LINE + "echo old\n" + END_LINE
+    tb = TextBuffer(block + "echo between\n" + block)
+    begin, end = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    assert begin == 1
+    assert _text(tb) == _tpl(T_VC) + "echo between\n" + block
+
+
+def test_patch_block_another_token_does_not_count_as_the_block():
+    tb = TextBuffer(NO_ACTION_BEGIN + NO_ACTION_END)
+    begin, end = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    assert begin == 3  # appended, the no-action block is not touched
+    assert _text(tb) == NO_ACTION_BEGIN + NO_ACTION_END + _tpl(T_VC)
+
+
+def test_patch_block_with_only_a_begin_appends_a_new_block():
+    """A BEGIN without an END is not a block, so the template is appended."""
+    tb = TextBuffer(BEGIN_LINE + "echo\n")
+    begin, end = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    assert begin == 3
+    assert _text(tb) == BEGIN_LINE + "echo\n" + _tpl(T_VC)
+
+
+def test_patch_block_does_not_change_original():
+    tb = TextBuffer("#!/bin/sh\n")
+    _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    assert tb.original == "#!/bin/sh\n"
+
+
+def test_patch_block_unknown_template_raises_and_changes_nothing():
+    tb = TextBuffer("#!/bin/sh\n")
+    with pytest.raises(FileNotFoundError):
+        _patch_block(tb, TOKEN_VIDEOS_CURATION, "no-such.template")
+    assert _text(tb) == "#!/bin/sh\n"
+
+
+def test_patch_block_default_hook_plus_both_templates():
+    tb = TextBuffer()
+    tb.append(_tpl("pre-commit-annex"))
+    vc = _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    na = _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    assert _has_block(tb, TOKEN_VIDEOS_CURATION)
+    assert _has_block(tb, TOKEN_NO_ACTION)
+    assert vc == _find_block(tb, TOKEN_VIDEOS_CURATION)
+    assert na == _find_block(tb, TOKEN_NO_ACTION)
