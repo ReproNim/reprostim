@@ -421,6 +421,35 @@ hook" part of `get_installed_scenarios`, in one place.
 - `get_installed_scenarios` calls `load_hook(dataset_home, "pre-commit-annex")`, returns an empty
   set for `None`, and otherwise checks the blocks with `_has_block`.
 
+### Saving a hook: `save_hook`
+
+`save_hook(dataset_home, hook, buf) -> str` stores the current text of a `TextBuffer` as a hook
+file of the dataset repository and returns the hook path. It is the counterpart of `load_hook`.
+
+- The path is `get_git_hooks_path(dataset_home, hook)` (subdirectories, linked worktrees and
+  `core.hooksPath` work as for loading). When it cannot be resolved (a missing directory, a
+  non-repository, no `git`) it raises **`ValueError`** and creates nothing: unlike loading,
+  saving must not fail silently.
+- **Missing hook:** it is created, with the hooks directory if that is missing too, and the mode
+  is set to **`0755`** whatever the umask, so git runs it.
+- **Existing hook:** its content is **replaced** with `buf.text` (the file is truncated, so a
+  shorter text leaves nothing behind) and its **mode is not changed**; a hook that is not
+  executable stays so.
+- The text is written **as is**: UTF-8 with `errors="surrogateescape"` and no newline
+  translation, so `\r\n` stays `\r\n` and a surrogate-escaped byte is written back as that byte.
+- The buffer is **not changed**; in particular `original` is not set to the saved text.
+- An `OSError` while writing (for example the hook path is a directory) propagates. The write is
+  a plain open/write, not atomic: there is no temporary file.
+- An empty buffer creates an empty file; the installer never saves one (it always has the
+  default hook text plus a block).
+
+**Known gap: `load_hook` followed by `save_hook` is not lossless.** `load_hook` decodes with
+`errors="replace"` and with newline translation, so reading a hook that has `\r\n` endings or
+invalid UTF-8 and saving it back rewrites those endings to `\n` and the bad bytes to `U+FFFD`
+(checked on a sample hook). Fixing it needs only `load_hook` to read with
+`encoding="utf-8", errors="surrogateescape", newline=""`, which `save_hook` already mirrors;
+detection (`get_installed_scenarios`) is not affected by that change.
+
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
 nothing has to be detected or normalized. Code that matches or inserts lines must allow for the

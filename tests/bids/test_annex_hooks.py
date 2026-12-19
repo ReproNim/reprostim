@@ -27,6 +27,7 @@ from reprostim.bids.annex_hooks import (
     get_installed_scenarios,
     is_annex_dataset,
     load_hook,
+    save_hook,
 )
 
 
@@ -1625,3 +1626,209 @@ def test_load_hook_none_means_nothing_installed(git_repo):
     _write_hook(git_repo, "")  # an empty hook: a buffer, still nothing installed
     assert load_hook(git_repo, "pre-commit-annex") is not None
     assert get_installed_scenarios(git_repo) == set()
+
+
+# ---------------------------------------------------------------------------
+# save_hook (git only, no git-annex needed)
+# ---------------------------------------------------------------------------
+
+
+def _hook_path(repo, name="pre-commit-annex"):
+    return os.path.join(repo, ".git", "hooks", name)
+
+
+def _read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@needs_git
+def test_save_hook_creates_a_missing_hook(git_repo):
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("#!/bin/sh\necho x\n"))
+    assert _same(path, _hook_path(git_repo))
+    assert _read_bytes(path) == b"#!/bin/sh\necho x\n"
+
+
+@needs_git
+def test_save_hook_new_hook_is_executable(git_repo):
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("#!/bin/sh\n"))
+    assert os.stat(path).st_mode & 0o777 == 0o755
+    assert os.access(path, os.X_OK)
+
+
+@needs_git
+def test_save_hook_new_hook_is_executable_whatever_the_umask(git_repo):
+    old = os.umask(0o077)
+    try:
+        path = save_hook(git_repo, "pre-commit-annex", TextBuffer("#!/bin/sh\n"))
+    finally:
+        os.umask(old)
+    assert os.stat(path).st_mode & 0o777 == 0o755
+
+
+@needs_git
+def test_save_hook_creates_the_hooks_directory(git_repo):
+    shutil.rmtree(os.path.join(git_repo, ".git", "hooks"))
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("#!/bin/sh\n"))
+    assert os.path.isfile(path)
+    assert os.stat(path).st_mode & 0o777 == 0o755
+
+
+@needs_git
+def test_save_hook_replaces_the_content_of_an_existing_hook(git_repo):
+    _write_hook(git_repo, "#!/bin/sh\necho old\necho older\necho oldest\n")
+    save_hook(git_repo, "pre-commit-annex", TextBuffer("#!/bin/sh\necho new\n"))
+    assert _read_bytes(_hook_path(git_repo)) == b"#!/bin/sh\necho new\n"  # truncated
+
+
+@needs_git
+@pytest.mark.parametrize("mode", [0o755, 0o700, 0o644])
+def test_save_hook_keeps_the_mode_of_an_existing_hook(git_repo, mode):
+    path = _write_hook(git_repo, "echo old\n")
+    os.chmod(path, mode)
+    save_hook(git_repo, "pre-commit-annex", TextBuffer("echo new\n"))
+    assert os.stat(path).st_mode & 0o777 == mode  # a non-executable hook stays so
+
+
+@needs_git
+def test_save_hook_writes_the_text_as_is(git_repo):
+    text = "#!/bin/sh\r\necho x\r\nmixed\nlast"
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer(text))
+    assert _read_bytes(path) == text.encode()  # no newline translation
+
+
+@needs_git
+def test_save_hook_writes_unicode_as_utf8(git_repo):
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("# caf\u00e9 \u4e2d\n"))
+    assert _read_bytes(path) == "# caf\u00e9 \u4e2d\n".encode("utf-8")
+
+
+@needs_git
+def test_save_hook_restores_bytes_that_were_escaped_when_reading(git_repo):
+    """Text read with surrogateescape (invalid UTF-8) is written back as bytes."""
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("echo \udcff\udcfe\n"))
+    assert _read_bytes(path) == b"echo \xff\xfe\n"
+
+
+@needs_git
+def test_save_hook_empty_buffer_writes_an_empty_file(git_repo):
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer())
+    assert os.path.isfile(path)
+    assert _read_bytes(path) == b""
+
+
+@needs_git
+def test_save_hook_does_not_change_the_buffer(git_repo):
+    tb = TextBuffer("a\nb")
+    tb.append("c\n")
+    save_hook(git_repo, "pre-commit-annex", tb)
+    assert tb.lines == ["a\n", "b\n", "c\n"]
+    assert tb.original == "a\nb"
+
+
+@needs_git
+def test_save_hook_returns_the_path(git_repo):
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("x\n"))
+    assert path == get_git_hooks_path(git_repo, "pre-commit-annex")
+
+
+@needs_git
+def test_save_hook_other_hook_name(git_repo):
+    save_hook(git_repo, "pre-commit", TextBuffer("echo a\n"))
+    save_hook(git_repo, "pre-commit-annex", TextBuffer("echo b\n"))
+    assert _read_bytes(_hook_path(git_repo, "pre-commit")) == b"echo a\n"
+    assert _read_bytes(_hook_path(git_repo)) == b"echo b\n"
+
+
+@needs_git
+def test_save_hook_from_a_subdirectory(git_repo):
+    sub_dir = os.path.join(git_repo, "sub", "dir")
+    os.makedirs(sub_dir)
+    path = save_hook(sub_dir, "pre-commit-annex", TextBuffer("echo x\n"))
+    assert _same(path, _hook_path(git_repo))
+    assert _read_bytes(_hook_path(git_repo)) == b"echo x\n"
+
+
+@needs_git
+def test_save_hook_honors_core_hooks_path(git_repo, tmp_path):
+    custom = tmp_path / "custom-hooks"  # does not exist yet
+    _git(git_repo, "config", "core.hooksPath", str(custom))
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("echo x\n"))
+    assert _same(path, str(custom / "pre-commit-annex"))
+    assert (custom / "pre-commit-annex").read_text() == "echo x\n"
+    assert not os.path.exists(_hook_path(git_repo))
+
+
+def test_save_hook_not_a_repository_raises_and_creates_nothing(tmp_path):
+    with pytest.raises(ValueError):
+        save_hook(str(tmp_path), "pre-commit-annex", TextBuffer("x\n"))
+    assert os.listdir(tmp_path) == []
+
+
+def test_save_hook_missing_directory_raises(tmp_path):
+    with pytest.raises(ValueError):
+        save_hook(str(tmp_path / "missing"), "pre-commit-annex", TextBuffer("x\n"))
+    assert not (tmp_path / "missing").exists()
+
+
+@needs_git
+def test_save_hook_without_git_on_path_raises(git_repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ValueError):
+        save_hook(git_repo, "pre-commit-annex", TextBuffer("x\n"))
+    assert not os.path.exists(_hook_path(git_repo))
+
+
+@needs_git
+def test_save_hook_to_a_directory_raises(git_repo):
+    os.makedirs(_hook_path(git_repo))
+    with pytest.raises(OSError):
+        save_hook(git_repo, "pre-commit-annex", TextBuffer("x\n"))
+
+
+@needs_git
+def test_save_hook_then_load_hook_round_trip(git_repo):
+    text = "#!/bin/sh\necho x\n# last"
+    save_hook(git_repo, "pre-commit-annex", TextBuffer(text))
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb is not None
+    assert tb.text == text
+    assert tb == TextBuffer(text)
+
+
+@needs_git
+def test_install_flow_new_hook_from_the_default(git_repo):
+    """What the installer does: no hook, default text, one block per scenario, save."""
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb is None
+    tb = TextBuffer(_tpl("pre-commit-annex"))
+    _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    path = save_hook(git_repo, "pre-commit-annex", tb)
+    assert os.stat(path).st_mode & 0o777 == 0o755
+    assert get_installed_scenarios(git_repo) == {
+        Scenario.VIDEOS_CURATION,
+        Scenario.NO_ACTION,
+    }
+    assert open(path).read() == _tpl("pre-commit-annex") + _tpl(T_VC) + _tpl(T_NA)
+
+
+@needs_git
+def test_install_flow_updates_an_outdated_block_in_a_foreign_hook(git_repo):
+    old = (
+        f"# BEGIN {TOKEN_VIDEOS_CURATION} (old)\n"
+        "echo old\n"
+        f"# END {TOKEN_VIDEOS_CURATION}\n"
+    )
+    path = _write_hook(git_repo, "#!/bin/sh\necho foreign\n" + old + "echo tail\n")
+    os.chmod(path, 0o755)
+    tb = load_hook(git_repo, "pre-commit-annex")
+    _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    save_hook(git_repo, "pre-commit-annex", tb)
+    assert open(path).read() == "#!/bin/sh\necho foreign\n" + _tpl(T_VC) + "echo tail\n"
+    # the same install again leaves the file as it is
+    tb = load_hook(git_repo, "pre-commit-annex")
+    _patch_block(tb, TOKEN_VIDEOS_CURATION, T_VC)
+    before = _read_bytes(path)
+    save_hook(git_repo, "pre-commit-annex", tb)
+    assert _read_bytes(path) == before

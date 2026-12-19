@@ -105,8 +105,13 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       read with `errors="replace"`, `None` when the path or the file is not available (an existing
       empty hook is an empty buffer, not `None`), never raises; `get_installed_scenarios` uses it
       (tests in `tests/bids/test_annex_hooks.py`)
-- [ ] Functions that use it (save, the scenario registry, the installer `do_main`): not
-      decided, not written
+- [x] `save_hook(dataset_home, hook, buf) -> str`: path via `get_git_hooks_path` (`ValueError`
+      when it cannot be resolved), creates a missing hook (and directory) with `0755`, replaces the
+      content of an existing one and keeps its mode, text written as is, buffer unchanged (tests in
+      `tests/bids/test_annex_hooks.py`)
+- [ ] Make `load_hook` lossless (`surrogateescape`, `newline=""`) so `load_hook` + `save_hook`
+      keeps foreign `\r\n` and bytes: open, see spec "Saving a hook"
+- [ ] Functions that use them (the scenario registry, the installer `do_main`): not written
 
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 

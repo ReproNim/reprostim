@@ -268,6 +268,29 @@ def load_hook(dataset_home: str, hook: str) -> Optional[TextBuffer]:
         return None
 
 
+def save_hook(dataset_home: str, hook: str, buf: TextBuffer) -> str:
+    """Store the text of the buffer as a git hook file of the dataset repository.
+
+    :param dataset_home: Dataset (git repo) home directory.
+    :param hook: Hook file name, e.g. ``pre-commit-annex``.
+    :param buf: Text buffer whose current text is stored, it is not changed.
+    :return: Path of the hook file.
+    :raises ValueError: When the hook path cannot be resolved (a missing
+        directory, a non-repository or a missing ``git``).
+    :raises OSError: When the file cannot be written.
+    """
+    path = get_git_hooks_path(dataset_home, hook)
+    if path is None:
+        raise ValueError(f"cannot resolve the {hook!r} hook path in {dataset_home!r}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    created = not os.path.exists(path)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(buf.text)
+    if created:
+        os.chmod(path, 0o755)
+    return path
+
+
 def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     """Return the git annex hook scenarios installed in the dataset.
 
