@@ -26,6 +26,7 @@ from reprostim.bids.annex_hooks import (
     get_git_hooks_path,
     get_installed_scenarios,
     is_annex_dataset,
+    load_hook,
 )
 
 
@@ -1517,3 +1518,110 @@ def test_patch_block_default_hook_plus_both_templates():
     assert _has_block(tb, TOKEN_NO_ACTION)
     assert vc == _find_block(tb, TOKEN_VIDEOS_CURATION)
     assert na == _find_block(tb, TOKEN_NO_ACTION)
+
+
+# ---------------------------------------------------------------------------
+# load_hook (git only, no git-annex needed)
+# ---------------------------------------------------------------------------
+
+
+@needs_git
+def test_load_hook_reads_the_hook_into_a_buffer(git_repo):
+    _write_hook(git_repo, "#!/bin/sh\necho x\n")
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb == TextBuffer("#!/bin/sh\necho x\n")
+    assert tb.lines == ["#!/bin/sh\n", "echo x\n"]
+    assert tb.original == "#!/bin/sh\necho x\n"
+    assert tb.text == tb.original
+
+
+@needs_git
+def test_load_hook_missing_hook_is_none(git_repo):
+    assert load_hook(git_repo, "pre-commit-annex") is None
+
+
+@needs_git
+def test_load_hook_empty_file_is_an_empty_buffer_not_none(git_repo):
+    """An existing empty hook is told apart from a missing one."""
+    _write_hook(git_repo, "")
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb is not None
+    assert tb == TextBuffer()
+
+
+@needs_git
+def test_load_hook_other_hook_name(git_repo):
+    hooks = get_git_hooks_path(git_repo)
+    with open(os.path.join(hooks, "pre-commit"), "w") as f:
+        f.write("echo pre-commit\n")
+    _write_hook(git_repo, "echo annex\n")
+    assert load_hook(git_repo, "pre-commit").text == "echo pre-commit\n"
+    assert load_hook(git_repo, "pre-commit-annex").text == "echo annex\n"
+    assert load_hook(git_repo, "post-commit") is None
+
+
+@needs_git
+def test_load_hook_hook_is_a_directory_is_none(git_repo):
+    os.makedirs(os.path.join(git_repo, ".git", "hooks", "pre-commit-annex"))
+    assert load_hook(git_repo, "pre-commit-annex") is None
+
+
+@needs_git
+def test_load_hook_invalid_utf8_does_not_raise(git_repo):
+    hook = _write_hook(git_repo, "")
+    with open(hook, "wb") as f:
+        f.write(b"#!/bin/sh\necho \xff\xfe\n")
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert len(tb.lines) == 2
+    assert tb.lines[0] == "#!/bin/sh\n"
+
+
+@needs_git
+def test_load_hook_from_a_subdirectory(git_repo):
+    _write_hook(git_repo, "echo x\n")
+    sub_dir = os.path.join(git_repo, "sub", "dir")
+    os.makedirs(sub_dir)
+    assert load_hook(sub_dir, "pre-commit-annex").text == "echo x\n"
+
+
+@needs_git
+def test_load_hook_honors_core_hooks_path(git_repo, tmp_path):
+    custom = tmp_path / "custom-hooks"
+    custom.mkdir()
+    (custom / "pre-commit-annex").write_text("echo custom\n")
+    _write_hook(git_repo, "echo default\n")
+    _git(git_repo, "config", "core.hooksPath", str(custom))
+    assert load_hook(git_repo, "pre-commit-annex").text == "echo custom\n"
+
+
+def test_load_hook_not_a_repository_is_none(tmp_path):
+    assert load_hook(str(tmp_path), "pre-commit-annex") is None
+
+
+def test_load_hook_missing_directory_is_none(tmp_path):
+    assert load_hook(str(tmp_path / "missing"), "pre-commit-annex") is None
+
+
+@needs_git
+def test_load_hook_without_git_on_path(git_repo, tmp_path, monkeypatch):
+    _write_hook(git_repo, "echo x\n")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert load_hook(git_repo, "pre-commit-annex") is None
+
+
+@needs_git
+def test_load_hook_finds_the_packaged_blocks(git_repo):
+    _write_hook(git_repo, _tpl("pre-commit-annex") + _tpl(T_VC) + _tpl(T_NA))
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert _has_block(tb, TOKEN_VIDEOS_CURATION)
+    assert _has_block(tb, TOKEN_NO_ACTION)
+
+
+@needs_git
+def test_load_hook_none_means_nothing_installed(git_repo):
+    """get_installed_scenarios turns None into an empty set."""
+    assert load_hook(git_repo, "pre-commit-annex") is None
+    assert get_installed_scenarios(git_repo) == set()
+    _write_hook(git_repo, "")  # an empty hook: a buffer, still nothing installed
+    assert load_hook(git_repo, "pre-commit-annex") is not None
+    assert get_installed_scenarios(git_repo) == set()

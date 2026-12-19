@@ -248,6 +248,26 @@ def get_git_hooks_path(git_home: str, hook_name: Optional[str] = None) -> Option
     return os.path.join(path, hook_name) if hook_name else path
 
 
+def load_hook(dataset_home: str, hook: str) -> Optional[TextBuffer]:
+    """Load a git hook file of the dataset repository into a text buffer.
+
+    :param dataset_home: Dataset (git repo) home directory.
+    :param hook: Hook file name, e.g. ``pre-commit-annex``.
+    :return: Text buffer of the hook, or ``None`` when the path cannot be
+        resolved (a missing directory, a non-repository or a missing ``git``)
+        or the hook cannot be read (e.g. it does not exist). Never raises.
+    """
+    path = get_git_hooks_path(dataset_home, hook)
+    if path is None:
+        return None
+    try:
+        with open(path, errors="replace") as f:
+            return TextBuffer(f.read())
+    except OSError as e:
+        logger.debug(f"cannot read {path}: {e}")
+        return None
+
+
 def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     """Return the git annex hook scenarios installed in the dataset.
 
@@ -255,17 +275,9 @@ def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     :return: Set of installed scenarios, empty when none.
     """
     res = set()
-    path = get_git_hooks_path(dataset_home, HOOK_PRE_COMMIT_ANNEX)
-    if path is None:
+    tb: Optional[TextBuffer] = load_hook(dataset_home, HOOK_PRE_COMMIT_ANNEX)
+    if tb is None:
         return res
-    try:
-        with open(path, errors="replace") as f:
-            text = f.read()
-    except OSError as e:
-        logger.debug(f"cannot read {path}: {e}")
-        return res
-
-    tb: TextBuffer = TextBuffer(text)
 
     # check for the "no-action" scenario
     if _has_block(tb, TOKEN_NO_ACTION):

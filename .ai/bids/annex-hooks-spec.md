@@ -401,6 +401,26 @@ into the buffer and returns the 1-based `(begin, end)` of the lines the template
   when the file is missing, call it once per requested scenario, write the file when the text
   differs from `original`.
 
+### Loading a hook: `load_hook`
+
+`load_hook(dataset_home, hook) -> Optional[TextBuffer]` reads a hook file of the dataset
+repository into a `TextBuffer`; `hook` is the hook file name (`pre-commit-annex`). It is the "find and read the
+hook" part of `get_installed_scenarios`, in one place.
+
+- The path is `get_git_hooks_path(dataset_home, hook)`, so subdirectories, linked worktrees and
+  `core.hooksPath` work as described in [Hooks path](#hooks-path).
+- **Never raises:** the result is **`None`** when the path cannot be resolved (a missing
+  directory, a non-repository, no `git`) or the file cannot be read (it does not exist, it is a
+  directory, a permission error; the reason is logged at debug level).
+- **`None` is not an empty buffer:** an existing but **empty** hook file gives an empty
+  `TextBuffer`, so a caller tells "no hook" (`None`: the installer starts from the default
+  `pre-commit-annex`) from "a hook with no content". Since `TextBuffer` has no `exists` field,
+  this is how a missing file is told apart. Callers must check for `None`.
+- The file is read with `errors="replace"` (decoded for inspection, **not lossless**); it is a
+  read-only helper. Writing a hook back is a separate, later step.
+- `get_installed_scenarios` calls `load_hook(dataset_home, "pre-commit-annex")`, returns an empty
+  set for `None`, and otherwise checks the blocks with `_has_block`.
+
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
 nothing has to be detected or normalized. Code that matches or inserts lines must allow for the

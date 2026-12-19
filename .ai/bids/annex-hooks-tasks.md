@@ -101,8 +101,12 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       template is a file name in the hook assets; block found: `replace`, else `append`; returns the
       range the template occupies; first block only; half block is not a block, so a new one is
       appended (tests in `tests/bids/test_annex_hooks.py`)
-- [ ] Functions that use it (load, save, the scenario registry, the installer): not decided,
-      not written
+- [x] `load_hook(dataset_home, hook) -> Optional[TextBuffer]`: path via `get_git_hooks_path`,
+      read with `errors="replace"`, `None` when the path or the file is not available (an existing
+      empty hook is an empty buffer, not `None`), never raises; `get_installed_scenarios` uses it
+      (tests in `tests/bids/test_annex_hooks.py`)
+- [ ] Functions that use it (save, the scenario registry, the installer `do_main`): not
+      decided, not written
 
 ## Hook assets — `src/reprostim/assets/bids/annex_hooks/`
 
