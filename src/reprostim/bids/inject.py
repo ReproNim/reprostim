@@ -23,6 +23,11 @@ from typing import Callable, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from reprostim.__about__ import __version__
+from reprostim.bids.annex_hooks import (
+    Scenario,
+    get_installed_scenarios,
+    is_annex_dataset,
+)
 from reprostim.bids.dt import dt_parse_bids, dt_resolve_tz
 from reprostim.bids.media import BidsMediaProperty
 from reprostim.bids.properties import bids_properties_from_ffprobe
@@ -1210,6 +1215,32 @@ def _do_inject_all(ctx: BiContext, paths: List[str]):
 ####################################################################
 
 
+def _check_annex_hooks(ctx: BiContext) -> None:
+    """Warn when the dataset is a git-annex repo without the reprostim annex hooks.
+
+    :param ctx: Processing context.
+    :type ctx: BiContext
+    """
+    if ctx.dry_run:
+        return
+    if not is_annex_dataset(ctx.dataset_home):
+        return
+    # check if at least one scenario is installed, if not, warn the user
+    # to install the hooks
+    installed = get_installed_scenarios(ctx.dataset_home)
+    if installed & {Scenario.NO_ACTION, Scenario.VIDEOS_CURATION}:
+        return
+
+    msg = (
+        f"dataset {ctx.dataset_home!r} is a git-annex repository without the "
+        f"'{Scenario.VIDEOS_CURATION.value}' hook: "
+        f"Run 'reprostim setup-annex-hooks -d {ctx.dataset_home}' to create a hook"
+    )
+    logger.warning(msg)
+    if ctx.out_func:
+        ctx.out_func(f"WARNING: {msg}")
+
+
 def do_main(
     inject_mode: InjectMode,
     paths: List[str],
@@ -1348,6 +1379,7 @@ def do_main(
         metadata_only=metadata_only,
     )
 
+    _check_annex_hooks(ctx)
     _do_inject_all(ctx, paths)
 
     s = ctx.summary

@@ -197,6 +197,7 @@ from .cmd_echo import echo  # noqa: E402
 from .cmd_list_displays import list_displays  # noqa: E402
 from .cmd_monitor_displays import monitor_displays  # noqa: E402
 from .cmd_qr_parse import qr_parse  # noqa: E402
+from .cmd_setup_annex_hooks import setup_annex_hooks  # noqa: E402
 from .cmd_split_video import split_video  # noqa: E402
 from .cmd_timesync_stimuli import timesync_stimuli  # noqa: E402
 from .cmd_video_audit import video_audit  # noqa: E402
@@ -214,6 +215,7 @@ __all_commands__ = (
     bids_inject,
     bids_sidecar_inject,
     bids_qr_inject,
+    setup_annex_hooks,
 )
 
 # Register all CLI commands

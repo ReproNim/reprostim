@@ -1,0 +1,4 @@
+#!/bin/sh
+#
+# git-annex pre-commit hook.
+#
