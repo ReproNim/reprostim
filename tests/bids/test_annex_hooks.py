@@ -1832,3 +1832,71 @@ def test_install_flow_updates_an_outdated_block_in_a_foreign_hook(git_repo):
     before = _read_bytes(path)
     save_hook(git_repo, "pre-commit-annex", tb)
     assert _read_bytes(path) == before
+
+
+@needs_git
+def test_load_hook_does_not_translate_line_endings(git_repo):
+    path = _hook_path(git_repo)
+    with open(path, "wb") as f:
+        f.write(b"#!/bin/sh\r\necho x\r\nmixed\nlast")
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb.lines == ["#!/bin/sh\r\n", "echo x\r\n", "mixed\n", "last"]
+    assert tb.original == "#!/bin/sh\r\necho x\r\nmixed\nlast"
+
+
+@needs_git
+def test_load_hook_keeps_invalid_bytes_escaped(git_repo):
+    with open(_hook_path(git_repo), "wb") as f:
+        f.write(b"echo \xff\xfe\n")
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb.text == "echo \udcff\udcfe\n"  # not U+FFFD
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"#!/bin/sh\necho x\n",
+        b"#!/bin/sh\r\necho x\r\n",  # CRLF
+        b"#!/bin/sh\necho x",  # no final newline
+        b"a\r\nb\nc\r\n",  # mixed endings
+        b"echo \xff\xfe caf\xc3\xa9\n",  # invalid UTF-8 and valid UTF-8
+        b"\xef\xbb\xbf#!/bin/sh\n",  # a BOM stays
+        b"x\x0cy\xe2\x80\xa8z\n",  # form feed and U+2028 inside a line
+        b"\n\n\n",
+        b"",
+        b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\nlast",
+    ],
+)
+def test_load_hook_then_save_hook_keeps_every_byte(git_repo, raw):
+    path = _hook_path(git_repo)
+    with open(path, "wb") as f:
+        f.write(raw)
+    tb = load_hook(git_repo, "pre-commit-annex")
+    assert tb is not None
+    save_hook(git_repo, "pre-commit-annex", tb)
+    assert _read_bytes(path) == raw
+
+
+@needs_git
+def test_load_patch_save_keeps_foreign_bytes_and_endings(git_repo):
+    """An install changes only its block: CRLF lines and bad bytes around it stay."""
+    head = b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\n"
+    tail = b"echo tail\r\nlast"
+    path = _hook_path(git_repo)
+    with open(path, "wb") as f:
+        f.write(head + tail)
+    tb = load_hook(git_repo, "pre-commit-annex")
+    _patch_block(tb, TOKEN_NO_ACTION, T_NA)
+    save_hook(git_repo, "pre-commit-annex", tb)
+    raw = _read_bytes(path)
+    assert raw.startswith(head + tail + b"\n")  # the last line got its ending
+    assert raw.endswith(_tpl(T_NA).encode())
+    assert get_installed_scenarios(git_repo) == {Scenario.NO_ACTION}
+
+
+@needs_git
+def test_detection_works_on_a_hook_with_invalid_bytes(git_repo):
+    with open(_hook_path(git_repo), "wb") as f:
+        f.write(b"#!/bin/sh\necho \xff\xfe\n" + _tpl(T_VC).encode())
+    assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}

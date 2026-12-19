@@ -261,7 +261,7 @@ def load_hook(dataset_home: str, hook: str) -> Optional[TextBuffer]:
     if path is None:
         return None
     try:
-        with open(path, errors="replace") as f:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
             return TextBuffer(f.read())
     except OSError as e:
         logger.debug(f"cannot read {path}: {e}")

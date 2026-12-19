@@ -416,8 +416,9 @@ hook" part of `get_installed_scenarios`, in one place.
   `TextBuffer`, so a caller tells "no hook" (`None`: the installer starts from the default
   `pre-commit-annex`) from "a hook with no content". Since `TextBuffer` has no `exists` field,
   this is how a missing file is told apart. Callers must check for `None`.
-- The file is read with `errors="replace"` (decoded for inspection, **not lossless**); it is a
-  read-only helper. Writing a hook back is a separate, later step.
+- The file is read **losslessly**: `encoding="utf-8", errors="surrogateescape", newline=""`.
+  Invalid UTF-8 bytes are kept (as surrogate escapes in the text, not as `U+FFFD`) and `\r\n`
+  endings are not translated, so `save_hook` writes back exactly the bytes that were read.
 - `get_installed_scenarios` calls `load_hook(dataset_home, "pre-commit-annex")`, returns an empty
   set for `None`, and otherwise checks the blocks with `_has_block`.
 
@@ -443,12 +444,12 @@ file of the dataset repository and returns the hook path. It is the counterpart 
 - An empty buffer creates an empty file; the installer never saves one (it always has the
   default hook text plus a block).
 
-**Known gap: `load_hook` followed by `save_hook` is not lossless.** `load_hook` decodes with
-`errors="replace"` and with newline translation, so reading a hook that has `\r\n` endings or
-invalid UTF-8 and saving it back rewrites those endings to `\n` and the bad bytes to `U+FFFD`
-(checked on a sample hook). Fixing it needs only `load_hook` to read with
-`encoding="utf-8", errors="surrogateescape", newline=""`, which `save_hook` already mirrors;
-detection (`get_installed_scenarios`) is not affected by that change.
+**`load_hook` followed by `save_hook` is lossless:** `load_hook` reads with
+`errors="surrogateescape"` and `newline=""` and `save_hook` writes the same way, so an unchanged
+buffer gives back the same bytes (also with `\r\n` or mixed endings, invalid UTF-8, a BOM, no
+final newline, an empty file), and an install changes only its own block and, when the last line
+had no ending, that one ending. A first version read with `errors="replace"`, which turned
+`\r\n` into `\n` and bad bytes into `U+FFFD`; that was fixed.
 
 There is no `separator` field: each line keeps its own ending (`\n`, `\r\n` or none on a last
 line), so joining the lines gives back the exact original text, mixed endings included, and
