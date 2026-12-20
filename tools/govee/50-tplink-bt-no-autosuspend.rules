@@ -1,3 +1,0 @@
-# TP-Link UB500 (RTL8761BU) Bluetooth dongle used by goveebttemplogger:
-# disable USB autosuspend, suspected cause of it going deaf/hanging.
-ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="2357", ATTR{idProduct}=="0604", TEST=="power/control", ATTR{power/control}="on"

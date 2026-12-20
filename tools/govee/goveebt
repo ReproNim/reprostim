@@ -6,22 +6,27 @@
 #
 # Every fetch sends the readings of the last `window` seconds with their own
 # timestamps, at most one per 5 minutes.  The munin master stores only values
-# newer than what it already has, so polls it missed are filled in later.
+# newer than the newest it already has, so polls it missed are filled in
+# later, but rows appended later with older times (history downloads) are not.
 # Set `since` to send everything from that date instead: if the master has no
 # RRD files for this plugin yet, it creates them starting at the first value,
 # so the existing logs end up in the graphs.  Remove `since` once they do.
+# Rows dated more than 5 minutes in the future are ignored.
 #
-# Configuration (/etc/munin/plugin-conf.d/goveebt), all optional:
+# Configuration (/etc/munin/plugin-conf.d/goveebt), all optional.
+# Labels default to the MAC, written in upper case as in the file names.
+# Limits are min:max; there are also temp_critical, humidity_critical and
+# battery_critical.
 #   [goveebt]
 #   user nobody
 #   env.logdir /var/log/goveebttemplogger
 #   env.title MR room (Govee)
-#   env.label_A4C138B816D1 MR room        (default label: the MAC)
+#   env.label_A4C138B816D1 MR room
 #   env.window 86400
 #   env.since 2026-07-01
-#   env.temp_warning 16:26                (also temp_critical,
-#   env.humidity_warning 30:60             humidity_critical,
-#   env.battery_warning 20:                battery_critical)
+#   env.temp_warning 16:26
+#   env.humidity_warning 30:60
+#   env.battery_warning 20:
 #
 #%# family=manual
 #%# capabilities=multigraph
@@ -34,14 +39,22 @@ WINDOW=${window:-86400}
 SINCE=${since:-}
 TAB=$(printf '\t')
 
+# If $1 is a readable log file gvh-<MAC>-YYYY-MM.txt, set MAC and YM (YYYYMM)
+parse_log() {
+    [ -r "$1" ] || return 1
+    MAC=${1##*/gvh-}
+    MAC=${MAC%%-*}
+    YM=${1%.txt}
+    YM=${YM#"${YM%???????}"}
+    YM=${YM%-*}${YM#*-}
+    case $MAC in *[!0-9A-F]*) return 1 ;; esac
+    case $YM in *[!0-9]*) return 1 ;; esac
+}
+
 # MACs of all sensors that have a log file
 sensors() {
     for f in "$LOGDIR"/gvh-????????????-????-??.txt; do
-        [ -e "$f" ] || continue
-        m=${f##*/gvh-}
-        m=${m%%-*}
-        case $m in *[!0-9A-F]*) continue ;; esac
-        echo "$m"
+        if parse_log "$f"; then echo "$MAC"; fi
     done | sort -u
 }
 
@@ -93,19 +106,17 @@ config() {
 }
 
 fetch() {
+    now=$(date +%s)
     if [ -n "$SINCE" ]; then
         cutoff=$(date -u -d "$SINCE" +%s) || exit 1
     else
-        cutoff=$(($(date +%s) - WINDOW))
+        cutoff=$((now - WINDOW))
     fi
     # only the monthly files that can hold readings after the cutoff
     first=$(date -u -d "@$cutoff" +%Y%m)
     set --
     for f in "$LOGDIR"/gvh-????????????-????-??.txt; do
-        [ -e "$f" ] || continue
-        ym=${f%.txt}
-        ym=${ym#"${ym%???????}"}
-        if [ "${ym%-*}${ym#*-}" -ge "$first" ]; then set -- "$@" "$f"; fi
+        if parse_log "$f" && [ "$YM" -ge "$first" ]; then set -- "$@" "$f"; fi
     done
     if [ $# -eq 0 ]; then
         # empty list: let the master report "no data" for each sensor
@@ -113,8 +124,9 @@ fetch() {
         return
     fi
 
-    # "MAC epoch temp humidity battery" for readings after the cutoff
-    awk -F"$TAB" -v cutoff="$cutoff" '
+    # "MAC epoch temp humidity battery" for readings after the cutoff; a value
+    # that is not a number is left empty
+    awk -F"$TAB" -v cutoff="$cutoff" -v max=$((now + 300)) '
         # UTC "YYYY-MM-DD" and "HH:MM:SS" to seconds since the epoch
         function epoch(d, t,   a, b, y, m, era, yoe, doy, doe) {
             split(d, a, "-"); split(t, b, ":")
@@ -125,26 +137,31 @@ fetch() {
             return (era * 146097 + doe - 719468) * 86400 + b[1] * 3600 + b[2] * 60 + b[3]
         }
         FNR == 1 { mac = FILENAME; sub(/.*\/gvh-/, "", mac); mac = substr(mac, 1, 12) }
+        { sub(/\r$/, "") }
         $1 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ { next }
         {
             split($1, dt, " "); t = epoch(dt[1], dt[2])
-            if (t >= cutoff) printf "%s\t%.0f\t%s\t%s\t%s\n", mac, t, $2, $3, $4
+            if (t < cutoff || t > max) next
+            for (k = 2; k <= 4; k++) if ($k !~ /^-?[0-9]+(\.[0-9]+)?$/) $k = ""
+            printf "%s\t%.0f\t%s\t%s\t%s\n", mac, t, $2, $3, $4
         }' "$@" |
         sort -t"$TAB" -k1,1 -k2,2n |
         awk -F"$TAB" '
-        function keep() { n++; M[n] = pm; T[n] = pt; V[n, 1] = p2; V[n, 2] = p3; V[n, 3] = p4 }
-        # last reading in each 5-minute slot of each sensor
+        # last value of each column in each 5-minute slot of each sensor
+        function keep(k) {
+            n++; M[n] = pm
+            for (k = 1; k <= 3; k++) { T[n, k] = pt[k]; V[n, k] = pv[k]; pv[k] = "" }
+        }
         { b = $1 SUBSEP int($2 / 300) }
         NR > 1 && b != pb { keep() }
-        { pb = b; pm = $1; pt = $2; p2 = $3; p3 = $4; p4 = $5 }
+        { pb = b; pm = $1; for (k = 1; k <= 3; k++) if ($(k + 2) != "") { pv[k] = $(k + 2); pt[k] = $2 } }
         END {
             if (NR) keep()
             split("temperature humidity battery", g, " ")
             for (k = 1; k <= 3; k++) {
                 print "multigraph goveebt_" g[k]
                 for (i = 1; i <= n; i++)
-                    if (V[i, k] ~ /^-?[0-9]+(\.[0-9]+)?$/)
-                        printf "gvh_%s.value %s:%s\n", M[i], T[i], V[i, k]
+                    if (V[i, k] != "") printf "gvh_%s.value %s:%s\n", M[i], T[i, k], V[i, k]
             }
         }'
 }

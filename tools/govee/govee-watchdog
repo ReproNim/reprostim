@@ -2,9 +2,10 @@
 #
 # Watchdog for GoveeBTTempLogger (https://github.com/wcbonner/GoveeBTTempLogger).
 #
-# If no reading was logged for MAXAGE_MIN minutes, reset the Bluetooth USB
-# dongle, restart bluetooth and goveebttemplogger, and email MAILTO.
-# Acts at most once per MAXAGE_MIN, so a dead dongle yields one email per period.
+# If no thermometer reading was logged for MAXAGE_MIN minutes, reset the
+# Bluetooth USB dongle, restart bluetooth and goveebttemplogger, and email
+# MAILTO.  Acts at most once per MAXAGE_MIN, so a dead dongle yields one email
+# per period.  Exits non-zero if a step failed, so `systemctl --failed` shows it.
 # Meant to be run every 10 minutes by govee-watchdog.timer; see README.md.
 #
 # Settings can be overridden via environment (e.g. Environment= in a systemd
@@ -19,44 +20,86 @@ MAILTO=${MAILTO:-root}
 USBID=${USBID:-2357:0604}
 STATE=${STATE:-/var/lib/govee-watchdog.last-reset}
 
-# Newest reading (UTC) among the two most recent monthly logs; downloads of
-# stored history can append older rows, so take the max rather than the last line.
-shopt -s nullglob
-logs=("$LOGDIR"/gvh-*-[0-9][0-9][0-9][0-9]-[0-9][0-9].txt)  # sorted, so oldest month first
-last=
-[ ${#logs[@]} -gt 0 ] && last=$(tail -q -n 2000 "${logs[@]: -2}" | cut -f1 | sort | tail -1)
+case $MAXAGE_MIN in '' | *[!0-9]*)
+    echo "MAXAGE_MIN must be a number of minutes, not '$MAXAGE_MIN'" >&2
+    exit 2
+    ;;
+esac
+
 now=$(date +%s)
-last_s=$(date -u -d "$last" +%s 2>/dev/null || echo 0)
-[ -n "$last" ] || last_s=0
-age_min=$(( (now - last_s) / 60 ))
+
+# Newest reading (UTC) of any sensor in this and last month's logs.  Reads
+# whole files: downloads of stored history append older rows after newer ones.
+# Rows dated in the future (more than 5 minutes) are ignored.
+shopt -s nullglob
+this_month=$(date -u +%Y-%m)
+last_month=$(date -u -d "$this_month-01 -1 day" +%Y-%m)
+logs=("$LOGDIR"/gvh-*-"$last_month".txt "$LOGDIR"/gvh-*-"$this_month".txt)
+last=
+if [ ${#logs[@]} -gt 0 ]; then
+    last=$(awk -F'\t' -v max="$(date -u -d "@$((now + 300))" '+%F %T')" '
+        $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ &&
+            $1 <= max && $1 > last { last = $1 }
+        END { print last }' "${logs[@]}")
+fi
+last_s=0
+[ -z "$last" ] || last_s=$(date -u -d "$last" +%s)
+age_min=$(((now - last_s) / 60))
 
 if [ "$age_min" -lt "$MAXAGE_MIN" ]; then
-    echo "OK: last reading ${last} UTC, ${age_min} min ago"
+    echo "OK: last reading ${last:-none} UTC, ${age_min} min ago"
     exit 0
 fi
 
-last_reset=$(cat "$STATE" 2>/dev/null || echo 0)
-if [ $(( (now - last_reset) / 60 )) -lt "$MAXAGE_MIN" ]; then
+last_reset=$(cat "$STATE" 2>/dev/null)
+case $last_reset in '' | *[!0-9]*) last_reset=0 ;; esac
+[ "$last_reset" -le "$now" ] || last_reset=0 # clock went back
+if [ $(((now - last_reset) / 60)) -lt "$MAXAGE_MIN" ]; then
     echo "STALE ${age_min} min, but reset already done within ${MAXAGE_MIN} min; waiting"
     exit 0
 fi
-echo "$now" > "$STATE"
+if ! echo "$now" >"$STATE"; then
+    echo "cannot write $STATE, so not resetting (it would repeat every run)" >&2
+    exit 1
+fi
 
 echo "STALE: last reading ${last:-none} UTC, ${age_min} min ago; resetting $USBID"
-systemctl stop goveebttemplogger
-usbreset "$USBID"
+failed=
+run() {
+    timeout 120 "$@" || failed="$failed $1${2:+ $2}${3:+ $3}(rc=$?)"
+}
+run systemctl stop goveebttemplogger
+run usbreset "$USBID"
 sleep 8
-systemctl restart bluetooth
+run systemctl restart bluetooth
 sleep 3
-systemctl start goveebttemplogger
+run systemctl start goveebttemplogger
+[ -z "$failed" ] || echo "FAILED:$failed" >&2
 
+if [ -n "$failed" ]; then
+    result="reset FAILED:$failed"
+else
+    result="dongle reset"
+fi
 {
     echo "To: $MAILTO"
-    echo "Subject: [$(hostname)] govee watchdog: no reading for ${age_min} min, dongle reset"
+    echo "Subject: [$(hostname)] govee watchdog: no reading for ${age_min} min, $result"
     echo
-    echo "Last reading: ${last:-none} UTC (${age_min} min ago). Reset $USBID and restarted bluetooth + goveebttemplogger."
+    echo "Last reading: ${last:-none} UTC (${age_min} min ago)."
+    echo "Stopped goveebttemplogger, reset $USBID, restarted bluetooth, started goveebttemplogger: $result."
     echo "If this repeats every hour, the reset is not helping: replug the dongle."
-    echo; echo "== hciconfig"; hciconfig -a 2>&1 | head -4
-    echo; echo "== dmesg (last 15)"; dmesg -T 2>&1 | tail -15
-    echo; echo "== goveebttemplogger journal (last 15)"; journalctl -u goveebttemplogger -n 15 --no-pager 2>&1
-} | sendmail -t || echo "WARNING: sending mail failed"
+    echo
+    echo "== hciconfig"
+    timeout 20 hciconfig -a 2>&1 | head -4
+    echo
+    echo "== dmesg (last 15)"
+    dmesg -T 2>&1 | tail -15
+    echo
+    echo "== goveebttemplogger journal (last 15)"
+    journalctl -u goveebttemplogger -n 15 --no-pager 2>&1
+} | timeout 60 sendmail -t || {
+    echo "WARNING: sending mail failed" >&2
+    failed="$failed sendmail"
+}
+
+[ -z "$failed" ]
