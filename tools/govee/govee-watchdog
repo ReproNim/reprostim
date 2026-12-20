@@ -20,6 +20,7 @@ MAILTO=${MAILTO:-root}
 USBID=${USBID:-2357:0604}
 STATE=${STATE:-/var/lib/govee-watchdog.last-reset}
 
+# (0 forces a reset now, for testing)
 case $MAXAGE_MIN in '' | *[!0-9]*)
     echo "MAXAGE_MIN must be a number of minutes, not '$MAXAGE_MIN'" >&2
     exit 2
@@ -51,8 +52,32 @@ if [ "$age_min" -lt "$MAXAGE_MIN" ]; then
     exit 0
 fi
 
+# Mail $1 (subject) and $2 (first line of the body) with diagnostics
+send_mail() {
+    {
+        echo "To: $MAILTO"
+        echo "Subject: [$(hostname)] govee watchdog: $1"
+        echo
+        echo "Last reading: ${last:-none} UTC (${age_min} min ago)."
+        echo "$2"
+        echo
+        echo "== hciconfig"
+        timeout -k 5 20 hciconfig -a 2>&1 | head -4
+        echo
+        echo "== dmesg (last 15)"
+        dmesg -T 2>&1 | tail -15
+        echo
+        echo "== goveebttemplogger journal (last 15)"
+        journalctl -u goveebttemplogger -n 15 --no-pager 2>&1
+    } | timeout -k 5 60 sendmail -t || {
+        echo "WARNING: sending mail failed" >&2
+        return 1
+    }
+}
+
 last_reset=$(cat "$STATE" 2>/dev/null)
 case $last_reset in '' | *[!0-9]*) last_reset=0 ;; esac
+last_reset=$((10#$last_reset))
 [ "$last_reset" -le "$now" ] || last_reset=0 # clock went back
 if [ $(((now - last_reset) / 60)) -lt "$MAXAGE_MIN" ]; then
     echo "STALE ${age_min} min, but reset already done within ${MAXAGE_MIN} min; waiting"
@@ -60,13 +85,15 @@ if [ $(((now - last_reset) / 60)) -lt "$MAXAGE_MIN" ]; then
 fi
 if ! echo "$now" >"$STATE"; then
     echo "cannot write $STATE, so not resetting (it would repeat every run)" >&2
+    send_mail "no reading for ${age_min} min, NOT reset: cannot write $STATE" \
+        "Fix $STATE (see README.md), or reset the dongle by hand."
     exit 1
 fi
 
 echo "STALE: last reading ${last:-none} UTC, ${age_min} min ago; resetting $USBID"
 failed=
 run() {
-    timeout 120 "$@" || failed="$failed $1${2:+ $2}${3:+ $3}(rc=$?)"
+    timeout -k 10 120 "$@" || failed="$failed $1${2:+ $2}${3:+ $3}(rc=$?)"
 }
 run systemctl stop goveebttemplogger
 run usbreset "$USBID"
@@ -81,25 +108,9 @@ if [ -n "$failed" ]; then
 else
     result="dongle reset"
 fi
-{
-    echo "To: $MAILTO"
-    echo "Subject: [$(hostname)] govee watchdog: no reading for ${age_min} min, $result"
-    echo
-    echo "Last reading: ${last:-none} UTC (${age_min} min ago)."
-    echo "Stopped goveebttemplogger, reset $USBID, restarted bluetooth, started goveebttemplogger: $result."
-    echo "If this repeats every hour, the reset is not helping: replug the dongle."
-    echo
-    echo "== hciconfig"
-    timeout 20 hciconfig -a 2>&1 | head -4
-    echo
-    echo "== dmesg (last 15)"
-    dmesg -T 2>&1 | tail -15
-    echo
-    echo "== goveebttemplogger journal (last 15)"
-    journalctl -u goveebttemplogger -n 15 --no-pager 2>&1
-} | timeout 60 sendmail -t || {
-    echo "WARNING: sending mail failed" >&2
+send_mail "no reading for ${age_min} min, $result" \
+    "Stopped goveebttemplogger, reset $USBID, restarted bluetooth, started goveebttemplogger: $result.
+If this repeats every hour, the reset is not helping: replug the dongle." ||
     failed="$failed sendmail"
-}
 
 [ -z "$failed" ]

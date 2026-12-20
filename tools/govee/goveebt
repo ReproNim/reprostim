@@ -41,7 +41,6 @@ TAB=$(printf '\t')
 
 # If $1 is a readable log file gvh-<MAC>-YYYY-MM.txt, set MAC and YM (YYYYMM)
 parse_log() {
-    [ -r "$1" ] || return 1
     MAC=${1##*/gvh-}
     MAC=${MAC%%-*}
     YM=${1%.txt}
@@ -49,6 +48,10 @@ parse_log() {
     YM=${YM%-*}${YM#*-}
     case $MAC in *[!0-9A-F]*) return 1 ;; esac
     case $YM in *[!0-9]*) return 1 ;; esac
+    [ -r "$1" ] || {
+        echo "goveebt: cannot read $1" >&2
+        return 1
+    }
 }
 
 # MACs of all sensors that have a log file
