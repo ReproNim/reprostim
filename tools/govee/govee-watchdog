@@ -1,0 +1,116 @@
+#!/bin/bash
+#
+# Watchdog for GoveeBTTempLogger (https://github.com/wcbonner/GoveeBTTempLogger).
+#
+# If no thermometer reading was logged for MAXAGE_MIN minutes, reset the
+# Bluetooth USB dongle, restart bluetooth and goveebttemplogger, and email
+# MAILTO.  Acts at most once per MAXAGE_MIN, so a dead dongle yields one email
+# per period.  Exits non-zero if a step failed, so `systemctl --failed` shows it.
+# Meant to be run every 10 minutes by govee-watchdog.timer; see README.md.
+#
+# Settings can be overridden via environment (e.g. Environment= in a systemd
+# drop-in for govee-watchdog.service).
+
+set -u
+
+LOGDIR=${LOGDIR:-/var/log/goveebttemplogger}
+MAXAGE_MIN=${MAXAGE_MIN:-60}
+MAILTO=${MAILTO:-root}
+# USB vendor:product of the dongle, as shown by lsusb (default: TP-Link UB500)
+USBID=${USBID:-2357:0604}
+STATE=${STATE:-/var/lib/govee-watchdog.last-reset}
+
+# (0 forces a reset now, for testing)
+case $MAXAGE_MIN in '' | *[!0-9]*)
+    echo "MAXAGE_MIN must be a number of minutes, not '$MAXAGE_MIN'" >&2
+    exit 2
+    ;;
+esac
+
+now=$(date +%s)
+
+# Newest reading (UTC) of any sensor in this and last month's logs.  Reads
+# whole files: downloads of stored history append older rows after newer ones.
+# Rows dated in the future (more than 5 minutes) are ignored.
+shopt -s nullglob
+this_month=$(date -u +%Y-%m)
+last_month=$(date -u -d "$this_month-01 -1 day" +%Y-%m)
+logs=("$LOGDIR"/gvh-*-"$last_month".txt "$LOGDIR"/gvh-*-"$this_month".txt)
+last=
+if [ ${#logs[@]} -gt 0 ]; then
+    last=$(awk -F'\t' -v max="$(date -u -d "@$((now + 300))" '+%F %T')" '
+        $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ &&
+            $1 <= max && $1 > last { last = $1 }
+        END { print last }' "${logs[@]}")
+fi
+last_s=0
+[ -z "$last" ] || last_s=$(date -u -d "$last" +%s)
+age_min=$(((now - last_s) / 60))
+
+if [ "$age_min" -lt "$MAXAGE_MIN" ]; then
+    echo "OK: last reading ${last:-none} UTC, ${age_min} min ago"
+    exit 0
+fi
+
+# Mail $1 (subject) and $2 (first line of the body) with diagnostics
+send_mail() {
+    {
+        echo "To: $MAILTO"
+        echo "Subject: [$(hostname)] govee watchdog: $1"
+        echo
+        echo "Last reading: ${last:-none} UTC (${age_min} min ago)."
+        echo "$2"
+        echo
+        echo "== hciconfig"
+        timeout -k 5 20 hciconfig -a 2>&1 | head -4
+        echo
+        echo "== dmesg (last 15)"
+        dmesg -T 2>&1 | tail -15
+        echo
+        echo "== goveebttemplogger journal (last 15)"
+        journalctl -u goveebttemplogger -n 15 --no-pager 2>&1
+    } | timeout -k 5 60 sendmail -t || {
+        echo "WARNING: sending mail failed" >&2
+        return 1
+    }
+}
+
+last_reset=$(cat "$STATE" 2>/dev/null)
+case $last_reset in '' | *[!0-9]*) last_reset=0 ;; esac
+last_reset=$((10#$last_reset))
+[ "$last_reset" -le "$now" ] || last_reset=0 # clock went back
+if [ $(((now - last_reset) / 60)) -lt "$MAXAGE_MIN" ]; then
+    echo "STALE ${age_min} min, but reset already done within ${MAXAGE_MIN} min; waiting"
+    exit 0
+fi
+if ! echo "$now" >"$STATE"; then
+    echo "cannot write $STATE, so not resetting (it would repeat every run)" >&2
+    send_mail "no reading for ${age_min} min, NOT reset: cannot write $STATE" \
+        "Fix $STATE (see README.md), or reset the dongle by hand."
+    exit 1
+fi
+
+echo "STALE: last reading ${last:-none} UTC, ${age_min} min ago; resetting $USBID"
+failed=
+run() {
+    timeout -k 10 120 "$@" || failed="$failed $1${2:+ $2}${3:+ $3}(rc=$?)"
+}
+run systemctl stop goveebttemplogger
+run usbreset "$USBID"
+sleep 8
+run systemctl restart bluetooth
+sleep 3
+run systemctl start goveebttemplogger
+[ -z "$failed" ] || echo "FAILED:$failed" >&2
+
+if [ -n "$failed" ]; then
+    result="reset FAILED:$failed"
+else
+    result="dongle reset"
+fi
+send_mail "no reading for ${age_min} min, $result" \
+    "Stopped goveebttemplogger, reset $USBID, restarted bluetooth, started goveebttemplogger: $result.
+If this repeats every hour, the reset is not helping: replug the dongle." ||
+    failed="$failed sendmail"
+
+[ -z "$failed" ]

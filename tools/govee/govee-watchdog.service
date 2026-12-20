@@ -1,0 +1,8 @@
+[Unit]
+Description=Reset BT dongle if goveebttemplogger stopped logging
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/govee-watchdog
+# each step is limited to 2 minutes inside the script; never block the timer
+TimeoutStartSec=15min
