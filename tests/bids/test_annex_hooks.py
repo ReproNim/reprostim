@@ -1696,8 +1696,8 @@ def test_save_hook_writes_the_text_as_is(git_repo):
 
 @needs_git
 def test_save_hook_writes_unicode_as_utf8(git_repo):
-    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("# caf\u00e9 \u4e2d\n"))
-    assert _read_bytes(path) == "# caf\u00e9 \u4e2d\n".encode("utf-8")
+    path = save_hook(git_repo, "pre-commit-annex", TextBuffer("# na\u00efve \u4e2d\n"))
+    assert _read_bytes(path) == "# na\u00efve \u4e2d\n".encode("utf-8")
 
 
 @needs_git
@@ -1857,12 +1857,12 @@ def test_load_hook_keeps_invalid_bytes_escaped(git_repo):
         b"#!/bin/sh\r\necho x\r\n",  # CRLF
         b"#!/bin/sh\necho x",  # no final newline
         b"a\r\nb\nc\r\n",  # mixed endings
-        b"echo \xff\xfe caf\xc3\xa9\n",  # invalid UTF-8 and valid UTF-8
+        b"echo \xff\xfe na\xc3\xafve\n",  # invalid UTF-8 and valid UTF-8
         b"\xef\xbb\xbf#!/bin/sh\n",  # a BOM stays
         b"x\x0cy\xe2\x80\xa8z\n",  # form feed and U+2028 inside a line
         b"\n\n\n",
         b"",
-        b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\nlast",
+        b"#!/bin/sh\r\necho \xff\xfe na\xc3\xafve\r\nlast",
     ],
 )
 def test_load_hook_then_save_hook_keeps_every_byte(git_repo, raw):
@@ -1878,7 +1878,7 @@ def test_load_hook_then_save_hook_keeps_every_byte(git_repo, raw):
 @needs_git
 def test_load_patch_save_keeps_foreign_bytes_and_endings(git_repo):
     """An install changes only its block: CRLF lines and bad bytes around it stay."""
-    head = b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\n"
+    head = b"#!/bin/sh\r\necho \xff\xfe na\xc3\xafve\r\n"
     tail = b"echo tail\r\nlast"
     path = _hook_path(git_repo)
     with open(path, "wb") as f:
@@ -1956,7 +1956,7 @@ def test_do_main_second_run_changes_nothing(annex_repo):
 
 @needs_git
 def test_do_main_keeps_foreign_hook_content_bytes_and_mode(annex_repo):
-    foreign = b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\necho last"
+    foreign = b"#!/bin/sh\r\necho \xff\xfe na\xc3\xafve\r\necho last"
     hook = _hook_path(annex_repo)
     with open(hook, "wb") as f:
         f.write(foreign)
