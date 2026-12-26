@@ -86,8 +86,8 @@ def test_cli_exit_code_from_do_main(tmp_path, ret):
     assert result.exit_code == ret
 
 
-def test_cli_not_implemented_stub(tmp_path):
-    """Until implemented, the command fails with NotImplementedError."""
+def test_cli_not_an_annex_dataset_is_an_error(tmp_path):
+    """Not mocked: a directory that is no git-annex dataset gives exit code 1."""
     result = CliRunner().invoke(setup_annex_hooks, ["-d", str(tmp_path)])
-    assert result.exit_code != 0
-    assert isinstance(result.exception, NotImplementedError)
+    assert result.exit_code == 1
+    assert "not a git-annex dataset" in result.output

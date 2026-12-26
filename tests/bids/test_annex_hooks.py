@@ -16,6 +16,7 @@ import pytest
 from reprostim.bids.annex_hooks import (
     TOKEN_NO_ACTION,
     TOKEN_VIDEOS_CURATION,
+    AhContext,
     Scenario,
     TextBuffer,
     _find_block,
@@ -25,6 +26,7 @@ from reprostim.bids.annex_hooks import (
     do_main,
     get_git_hooks_path,
     get_installed_scenarios,
+    install_scenario,
     is_annex_dataset,
     load_hook,
     save_hook,
@@ -55,11 +57,6 @@ def test_token_video_curation():
 def test_token_no_action():
     assert TOKEN_NO_ACTION == "REPROSTIM-NO-ACTION"
     assert TOKEN_NO_ACTION != TOKEN_VIDEOS_CURATION
-
-
-def test_do_main_not_implemented(tmp_path):
-    with pytest.raises(NotImplementedError):
-        do_main(str(tmp_path), [Scenario.VIDEOS_CURATION])
 
 
 # ---------------------------------------------------------------------------
@@ -1900,3 +1897,303 @@ def test_detection_works_on_a_hook_with_invalid_bytes(git_repo):
     with open(_hook_path(git_repo), "wb") as f:
         f.write(b"#!/bin/sh\necho \xff\xfe\n" + _tpl(T_VC).encode())
     assert get_installed_scenarios(git_repo) == {Scenario.VIDEOS_CURATION}
+
+
+# ---------------------------------------------------------------------------
+# do_main: the installer (git only, a local annex.uuid is enough for the check)
+# ---------------------------------------------------------------------------
+
+SCRIPT_NAME = "reprostim-videos-curation"
+
+
+@pytest.fixture
+def annex_repo(git_repo):
+    _git(git_repo, "config", "annex.uuid", "00000000-0000-0000-0000-000000000000")
+    return git_repo
+
+
+def _install(repo, scenarios=(Scenario.VIDEOS_CURATION,), **kw):
+    out = []
+    res = do_main(repo, list(scenarios), out_func=out.append, **kw)
+    return res, "\n".join(out)
+
+
+def _mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+@needs_git
+def test_do_main_videos_curation_into_a_new_hook(annex_repo):
+    res, out = _install(annex_repo)
+    assert res == 0, out
+    hook, script = _hook_path(annex_repo), _hook_path(annex_repo, SCRIPT_NAME)
+    assert open(hook).read() == _tpl("pre-commit-annex") + _tpl(T_VC)
+    assert _mode(hook) == 0o755
+    assert open(script).read() == _tpl(SCRIPT_NAME)
+    assert _mode(script) == 0o755
+    assert get_installed_scenarios(annex_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_do_main_no_action_into_a_new_hook_has_no_script(annex_repo):
+    res, out = _install(annex_repo, [Scenario.NO_ACTION])
+    assert res == 0, out
+    assert open(_hook_path(annex_repo)).read() == _tpl("pre-commit-annex") + _tpl(T_NA)
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))
+    assert get_installed_scenarios(annex_repo) == {Scenario.NO_ACTION}
+
+
+@needs_git
+def test_do_main_second_run_changes_nothing(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    hook, script = _hook_path(annex_repo), _hook_path(annex_repo, SCRIPT_NAME)
+    before = (_read_bytes(hook), _read_bytes(script))
+    mtimes = (os.stat(hook).st_mtime_ns, os.stat(script).st_mtime_ns)
+    assert _install(annex_repo)[0] == 0
+    assert (_read_bytes(hook), _read_bytes(script)) == before
+    assert (os.stat(hook).st_mtime_ns, os.stat(script).st_mtime_ns) == mtimes
+
+
+@needs_git
+def test_do_main_keeps_foreign_hook_content_bytes_and_mode(annex_repo):
+    foreign = b"#!/bin/sh\r\necho \xff\xfe caf\xc3\xa9\r\necho last"
+    hook = _hook_path(annex_repo)
+    with open(hook, "wb") as f:
+        f.write(foreign)
+    os.chmod(hook, 0o700)
+    assert _install(annex_repo)[0] == 0
+    raw = _read_bytes(hook)
+    assert raw.startswith(foreign + b"\n")
+    assert raw.endswith(_tpl(T_VC).encode())
+    assert _mode(hook) == 0o700
+
+
+@needs_git
+def test_do_main_keeps_an_installed_block_without_force(annex_repo):
+    """A block that is there is not touched, even if it differs from the template."""
+    old = (
+        f"# BEGIN {TOKEN_VIDEOS_CURATION} (old)\n"
+        "echo old\n"
+        f"# END {TOKEN_VIDEOS_CURATION}\n"
+    )
+    text = "#!/bin/sh\necho head\n" + old + "echo tail\n"
+    _write_hook(annex_repo, text)
+    assert _install(annex_repo)[0] == 0
+    assert open(_hook_path(annex_repo)).read() == text
+
+
+@needs_git
+def test_do_main_force_replaces_only_the_block(annex_repo):
+    old = (
+        f"# BEGIN {TOKEN_VIDEOS_CURATION} (old)\n"
+        "echo old\n"
+        f"# END {TOKEN_VIDEOS_CURATION}\n"
+    )
+    _write_hook(annex_repo, "#!/bin/sh\necho head\n" + old + "echo tail\n")
+    assert _install(annex_repo, force=True)[0] == 0
+    assert open(_hook_path(annex_repo)).read() == (
+        "#!/bin/sh\necho head\n" + _tpl(T_VC) + "echo tail\n"
+    )
+
+
+@needs_git
+def test_do_main_installs_the_scenario_once_for_duplicates(annex_repo):
+    assert _install(annex_repo, [Scenario.VIDEOS_CURATION] * 3)[0] == 0
+    assert (
+        open(_hook_path(annex_repo)).read().count(f"# BEGIN {TOKEN_VIDEOS_CURATION}")
+        == 1
+    )
+
+
+@needs_git
+def test_do_main_script_that_differs_is_replaced(annex_repo):
+    """A managed file: any other content is replaced by the packaged one."""
+    hook = _hook_path(annex_repo)
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    for old in ("echo old\n", _tpl(SCRIPT_NAME) + "echo edited\n", ""):
+        with open(script, "w") as f:
+            f.write(old)
+        os.chmod(script, 0o755)
+        if os.path.exists(hook):
+            os.remove(hook)  # no block in the hook, so the script is looked at
+        assert _install(annex_repo)[0] == 0
+        assert open(script).read() == _tpl(SCRIPT_NAME)
+
+
+@needs_git
+def test_do_main_script_that_is_the_same_is_left_alone(annex_repo):
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    with open(script, "w") as f:
+        f.write(_tpl(SCRIPT_NAME))
+    os.chmod(script, 0o700)
+    mtime = os.stat(script).st_mtime_ns
+    assert _install(annex_repo)[0] == 0
+    assert os.stat(script).st_mtime_ns == mtime
+    assert _mode(script) == 0o700
+
+
+@needs_git
+def test_do_main_script_does_not_need_a_version_line(annex_repo):
+    text = _tpl(SCRIPT_NAME)
+    assert "reprostim-hook-version" in text  # the line is a comment, not read
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    with open(script, "w") as f:
+        f.write(text.replace("reprostim-hook-version", "something-else"))
+    assert _install(annex_repo)[0] == 0
+    assert open(script).read() == text
+
+
+@needs_git
+def test_do_main_dry_run_writes_nothing(annex_repo):
+    assert _install(annex_repo, dry_run=True)[0] == 0
+    assert not os.path.exists(_hook_path(annex_repo))
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))
+
+
+@needs_git
+def test_do_main_dry_run_keeps_an_existing_hook(annex_repo):
+    _write_hook(annex_repo, "#!/bin/sh\necho x\n")
+    assert _install(annex_repo, dry_run=True)[0] == 0
+    assert open(_hook_path(annex_repo)).read() == "#!/bin/sh\necho x\n"
+
+
+@needs_git
+def test_do_main_not_an_annex_dataset(git_repo):
+    res, out = _install(git_repo)
+    assert res == 1
+    assert "not a git-annex dataset" in out
+    assert not os.path.exists(_hook_path(git_repo))
+
+
+def test_do_main_not_a_repository(tmp_path):
+    res, out = _install(str(tmp_path))
+    assert res == 1
+    assert os.listdir(tmp_path) == []
+
+
+@needs_git
+def test_do_main_write_error_raises_oserror(annex_repo):
+    os.makedirs(_hook_path(annex_repo))  # a directory where the hook should be
+    with pytest.raises(OSError):
+        _install(annex_repo)
+
+
+@needs_git
+def test_do_main_from_a_subdirectory(annex_repo):
+    sub_dir = os.path.join(annex_repo, "sub", "dir")
+    os.makedirs(sub_dir)
+    assert _install(sub_dir)[0] == 0
+    assert get_installed_scenarios(annex_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_do_main_creates_a_missing_core_hooks_path(annex_repo, tmp_path):
+    custom = tmp_path / "custom-hooks"
+    _git(annex_repo, "config", "core.hooksPath", str(custom))
+    assert _install(annex_repo)[0] == 0
+    assert (custom / "pre-commit-annex").is_file()
+    assert (custom / SCRIPT_NAME).is_file()
+    assert not os.path.exists(_hook_path(annex_repo))
+
+
+@needs_git
+def test_do_main_installed_hook_is_found_by_the_inject_check(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    assert get_installed_scenarios(annex_repo) == {Scenario.VIDEOS_CURATION}
+    assert _install(annex_repo, [Scenario.NO_ACTION], force=True)[0] == 0
+
+
+@needs_annex
+def test_do_main_installed_hook_marks_files_in_a_real_commit(repo):
+    """End to end: the installed hook runs from `git commit` of a real annex repo."""
+    assert _install(repo)[0] == 0
+    path = "sub-01/sub-01_recording-reprostim_audiovideo.mkv"
+    other = "sub-01/sub-01_task-x_bold.nii.gz"
+    _annex_add(repo, path, other)
+    _git(repo, "commit", "-q", "-m", "add video")
+    assert _meta(repo, path) == VALUE
+    assert _meta(repo, other) == ""
+
+
+# ---------------------------------------------------------------------------
+# AhContext
+# ---------------------------------------------------------------------------
+
+
+def test_ah_context_defaults():
+    ctx = AhContext()
+    assert ctx.dataset_home == "."
+    assert ctx.scenarios == []
+    assert ctx.dry_run is False
+    assert ctx.force is False
+    assert ctx.verbose is False
+    assert ctx.out_func is print
+
+
+def test_ah_context_keeps_the_given_values():
+    out = []
+    ctx = AhContext(
+        dataset_home="/ds",
+        scenarios=[Scenario.NO_ACTION],
+        dry_run=True,
+        force=True,
+        verbose=True,
+        out_func=out.append,
+    )
+    assert ctx.dataset_home == "/ds"
+    assert ctx.scenarios == [Scenario.NO_ACTION]
+    assert (ctx.dry_run, ctx.force, ctx.verbose) == (True, True, True)
+    ctx.out_func("x")
+    assert out == ["x"]
+
+
+def test_ah_context_converts_scenario_values():
+    ctx = AhContext(scenarios=["videos-curation", Scenario.NO_ACTION])
+    assert ctx.scenarios == [Scenario.VIDEOS_CURATION, Scenario.NO_ACTION]
+    assert all(isinstance(s, Scenario) for s in ctx.scenarios)
+
+
+def test_ah_context_rejects_an_unknown_scenario():
+    with pytest.raises(ValueError):
+        AhContext(scenarios=["nope"])
+
+
+def test_ah_context_rejects_an_out_func_that_is_not_callable():
+    with pytest.raises(ValueError):
+        AhContext(out_func="print")
+
+
+def test_ah_context_instances_do_not_share_the_scenario_list():
+    a, b = AhContext(), AhContext()
+    a.scenarios.append(Scenario.NO_ACTION)
+    assert b.scenarios == []
+
+
+@needs_git
+def test_install_scenario_uses_the_context(annex_repo):
+    ctx = AhContext(dataset_home=annex_repo)
+    install_scenario(ctx, Scenario.VIDEOS_CURATION)
+    hook, script = _hook_path(annex_repo), _hook_path(annex_repo, SCRIPT_NAME)
+    assert open(hook).read() == _tpl("pre-commit-annex") + _tpl(T_VC)
+    assert open(script).read() == _tpl(SCRIPT_NAME)
+    assert _mode(hook) == _mode(script) == 0o755
+    before = (_read_bytes(hook), _read_bytes(script))
+    mtimes = (os.stat(hook).st_mtime_ns, os.stat(script).st_mtime_ns)
+    install_scenario(ctx, Scenario.VIDEOS_CURATION)  # already installed
+    assert (_read_bytes(hook), _read_bytes(script)) == before
+    assert (os.stat(hook).st_mtime_ns, os.stat(script).st_mtime_ns) == mtimes
+
+
+@needs_git
+def test_install_scenario_no_action_has_no_script(annex_repo):
+    install_scenario(AhContext(dataset_home=annex_repo), Scenario.NO_ACTION)
+    assert open(_hook_path(annex_repo)).read() == _tpl("pre-commit-annex") + _tpl(T_NA)
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))
+
+
+@needs_git
+def test_install_scenario_dry_run_writes_nothing(annex_repo):
+    ctx = AhContext(dataset_home=annex_repo, dry_run=True)
+    install_scenario(ctx, Scenario.VIDEOS_CURATION)
+    assert not os.path.exists(_hook_path(annex_repo))
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))

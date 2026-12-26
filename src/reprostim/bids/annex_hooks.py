@@ -18,6 +18,8 @@ from enum import Enum
 from importlib.resources import files
 from typing import Callable, List, Optional, Set, Tuple
 
+from pydantic import BaseModel, Field
+
 # initialize the logger
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,54 @@ class Scenario(str, Enum):
 
 # name of the git hook file that all scenarios are patched into
 HOOK_PRE_COMMIT_ANNEX: str = "pre-commit-annex"
+
+# mapping of scenarios to their marker token, template file name and script
+_SCENARIO_METADATA = {
+    Scenario.VIDEOS_CURATION: {
+        "token": TOKEN_VIDEOS_CURATION,
+        "template": "pre-commit-annex.videos-curation.template",
+        "script": "reprostim-videos-curation",
+    },
+    Scenario.NO_ACTION: {
+        "token": TOKEN_NO_ACTION,
+        "template": "pre-commit-annex.no-action.template",
+        "script": None,
+    },
+}
+
+
+class AhContext(BaseModel):
+    """Context of ``setup-annex-hooks``: the common parameters of ``do_main``
+    and of the helpers it calls."""
+
+    dataset_home: str = Field(
+        default=".",
+        description="Home directory of the dataset (git repository) to "
+        "install hooks into. Defaults to the current directory.",
+    )
+    scenarios: List[Scenario] = Field(
+        default_factory=list,
+        description="Scenarios to install, see Scenario. Scenario values "
+        "such as 'videos-curation' are converted.",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="When True, report what would be installed, write nothing.",
+    )
+    force: bool = Field(
+        default=False,
+        description="When True, let 'no-action' go into a hook that has the "
+        "'videos-curation' block.",
+    )
+    verbose: bool = Field(
+        default=False,
+        description="When True, emit verbose progress output.",
+    )
+    out_func: Callable[[str], None] = Field(
+        default=print,
+        description="Callable used for user-facing output (e.g. click.echo), "
+        "print by default.",
+    )
 
 
 @dataclass(init=False)
@@ -163,6 +213,35 @@ def _find_block(
     if end < 0:
         return None
     return begin, end
+
+
+def _copy_script(dataset_home: str, script: str) -> None:
+    """Copy a hook script of the assets into the hooks directory when it is
+    missing or differs from the packaged one.
+
+    :param dataset_home: Dataset (git repo) home directory.
+    :param script: Script file name, e.g. ``reprostim-videos-curation``.
+    """
+
+    if not script:
+        logger.error("Script name is empty, cannot copy")
+        return
+
+    text = (_get_assets_hooks_dir() / script).read_text()
+    path = get_git_hooks_path(dataset_home, script)
+
+    # if path exists and the content is the same, skip copying
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            old_text = f.read()
+        if old_text == text:
+            logger.debug(f"Script {script}: already installed")
+            return
+    # copy the script to the hooks directory and overwrite if it exists
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
 
 
 def _has_block(buf: TextBuffer, token: str) -> bool:
@@ -291,14 +370,19 @@ def save_hook(dataset_home: str, hook: str, buf: TextBuffer) -> str:
     return path
 
 
-def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
+def get_installed_scenarios(
+    dataset_home: str = None, text_buf: Optional[TextBuffer] = None
+) -> Set[Scenario]:
     """Return the git annex hook scenarios installed in the dataset.
 
     :param dataset_home: Dataset (git repo) home directory.
+    :param text_buf: Optional text buffer of the hook, if already loaded.
     :return: Set of installed scenarios, empty when none.
     """
     res = set()
-    tb: Optional[TextBuffer] = load_hook(dataset_home, HOOK_PRE_COMMIT_ANNEX)
+    tb: Optional[TextBuffer] = text_buf
+    if tb is None:
+        tb = load_hook(dataset_home, HOOK_PRE_COMMIT_ANNEX)
     if tb is None:
         return res
 
@@ -313,6 +397,46 @@ def get_installed_scenarios(dataset_home: str) -> Set[Scenario]:
     return res
 
 
+def install_scenario(ctx: AhContext, scenario: Scenario) -> None:
+    """Copy a hook script of the assets into the hooks directory when it is
+    missing or differs from the packaged one.
+
+    :param ctx: Context, ``dataset_home``, ``dry_run`` and ``out_func`` are used.
+    :param scenario: Scenario to install.
+    """
+
+    sm = _SCENARIO_METADATA[scenario]
+    hook_name = HOOK_PRE_COMMIT_ANNEX
+
+    # a missing hook starts from the packaged default hook
+    tb: Optional[TextBuffer] = load_hook(ctx.dataset_home, hook_name)
+    if tb is None:
+        tb = TextBuffer((_get_assets_hooks_dir() / hook_name).read_text())
+
+    scenarios = get_installed_scenarios(ctx.dataset_home, text_buf=tb)
+    logger.debug(f"scenarios already installed: {scenarios}")
+
+    if scenario in scenarios and not ctx.force:
+        logger.debug(f"scenario {scenario!r} already installed, skip")
+        return
+
+    # copy first necessary scripts next to the hook, if any
+    # skip in dryrun mode
+    if not ctx.dry_run:
+        script = sm["script"]
+        if script is not None:
+            _copy_script(ctx.dataset_home, script)
+
+    # patch the hook with the scenario template
+    p_start, p_end = _patch_block(tb, sm["token"], sm["template"])
+    logger.debug(
+        f"scenario {scenario!r} patched into {hook_name} lines {p_start}-{p_end}"
+    )
+
+    if not ctx.dry_run:
+        save_hook(ctx.dataset_home, hook_name, tb)
+
+
 def do_main(
     dataset_home: str,
     scenarios: List[Scenario],
@@ -323,13 +447,40 @@ def do_main(
 ) -> int:
     """Install the git hooks of the given scenarios into the dataset repository.
 
+    The ``pre-commit-annex`` hook is created from the packaged default when it
+    is missing. Each scenario is a marked block of the hook, appended or, when
+    it is already there, replaced with the packaged template, so the foreign
+    content of the hook is kept. The script of a scenario is copied next to the
+    hook. Nothing is written until all the scenarios pass the checks.
+
     :param dataset_home: Dataset (git repo) home directory.
-    :param scenarios: Scenario names to install, see ``Scenario``.
+    :param scenarios: Scenarios to install, see ``Scenario``.
     :param dry_run: Report what would be installed, write nothing.
-    :param force: Rewrite the scenario block even if it is up to date.
+    :param force: Let ``no-action`` go into a hook that has the
+        ``videos-curation`` block.
     :param verbose: Enable verbose output.
     :param out_func: Function used to print user-facing messages.
-    :return: Process exit code, ``0`` on success.
-    :raises NotImplementedError: Always, until the logic is implemented.
+    :return: Process exit code, ``0`` on success (including "already
+        installed"), ``1`` on an error.
     """
-    raise NotImplementedError("setup-annex-hooks is not implemented yet (issue #287)")
+    ctx: AhContext = AhContext(
+        dataset_home=dataset_home,
+        scenarios=scenarios,
+        dry_run=dry_run,
+        force=force,
+        verbose=verbose,
+        out_func=out_func,
+    )
+
+    if not is_annex_dataset(ctx.dataset_home):
+        ctx.out_func(
+            f"ERROR: {ctx.dataset_home!r} is not a git-annex dataset "
+            "(a git repository with git-annex initialized)"
+        )
+        return 1
+
+    # install scenarios
+    for s in scenarios:
+        install_scenario(ctx, s)
+
+    return 0

@@ -14,9 +14,11 @@ A human or AI reviewer later "releases" a file by removing the `distribution-res
 
 Corresponds to GitHub issue: https://github.com/ReproNim/reprostim/issues/287
 
-**Status: the `reprostim-videos-curation` script, `is_annex_dataset` and
-`get_installed_scenarios` are implemented and tested; the command (`do_main`) is a stub**
-(it raises `NotImplementedError`).
+**Status: implemented in a simplified form** — the `reprostim-videos-curation` script, the
+detection API, the `TextBuffer` helpers and the installer `do_main` (`reprostim setup-annex-hooks`)
+work and are tested. Several rules of the first installer design (checks before writing, the
+`no-action` exclusivity, user-facing messages) are **not implemented** now: see
+[The installer](#the-installer-do_main), "Not implemented (decision pending)".
 See [annex-hooks-tasks.md](annex-hooks-tasks.md) for the checklist.
 Everything not stated in the issue is a **proposal**, listed in
 [Open Questions / TODOs](#open-questions--todos).
@@ -100,8 +102,8 @@ Rules:
 - Current state: the default hook and the template have their final content (their invocation
   detail depends on [Open Question #1](#open-questions--todos)); `reprostim-videos-curation` is
   implemented (version `1`, see [Script logic](#script-logic-posix-sh-reprostim-videos-curation)).
-- The standalone script has a version line, `# reprostim-hook-version: <N>`, so the installer can
-  tell an outdated script from an up-to-date one.
+- The standalone script has a comment line, `# reprostim-hook-version: <N>`, for information only:
+  nothing reads it, the installer compares the whole script text.
 - Packaging: confirm with a wheel build that the files are included (`pyproject.toml` lists only
   png and yaml patterns explicitly). `importlib.resources` does not preserve file modes, so the
   installer sets `0755` explicitly on the scripts.
@@ -118,14 +120,12 @@ reprostim setup-annex-hooks [OPTIONS]
 |---|---|
 | `-d / --dataset PATH` | Dataset (git repo) home directory, default `.` |
 | `-s / --scenarios NAME` | Scenario to install, repeatable: `videos-curation` (default) or `no-action`. See [Scenario `no-action`](#scenario-no-action) |
-| `-n / --dry-run` | Print what would be installed, write nothing |
-| `-f / --force` | Replace the scenario block even if it is already present and up to date |
-| `-v / --verbose` | Verbose logging |
+| `-n / --dry-run` | Write nothing (no hook, no script, no directory); the plan is logged at debug level |
+| `-f / --force` | Patch the scenario block even if the scenario is already installed, so an outdated block is replaced with the packaged template |
+| `-v / --verbose` | Verbose logging (the installer prints no extra output for it yet) |
 
-Scenarios are the `Scenario` `str` enum of `annex_hooks.py`. The installer will need a registry
-`Scenario -> (token, template, script)` (not written yet, see the tasks). Until it exists,
-`get_installed_scenarios` tests the marker lines of `videos-curation` with a plain `if`; when a
-second scenario is added, that `if` becomes a loop over the registry. The click option lists the values
+Scenarios are the `Scenario` `str` enum of `annex_hooks.py`; the installer keeps a registry
+`Scenario -> (token, template, script)` (see [The installer](#the-installer-do_main)). The click option lists the values
 literally (`click.Choice([...])`, as the other commands do) and the command converts them to
 `Scenario` inside the function; a test asserts the two stay in sync. Only `videos-curation`
 exists now; unknown names are a usage error listing the available ones. More scenarios (QA parsing output
@@ -133,8 +133,9 @@ subdatasets, an incoming dataset of original videos, both uncurated and sensitiv
 are expected later and must be a one-entry addition.
 
 Exit codes follow [cli/exit-codes-spec.md](../cli/exit-codes-spec.md): `0` on success (including
-"already installed"), non-zero when `--dataset` is not a git repository, is not git-annex
-initialized, or the hook cannot be written.
+"already installed"), `1` when `--dataset` is not a git repository or is not git-annex initialized
+(an `ERROR` line is printed). A hook or script that cannot be written (for example a directory in
+the way) is **not** turned into an exit code now: the `OSError` propagates.
 
 ---
 
@@ -199,19 +200,19 @@ from scratch is the packaged default template (it starts with the `/bin/sh` sheb
 repeated here: CI shellcheck selects any tracked file with a shebang at the start of a line, which
 would pull this `.md` into the check).
 
-Install steps per scenario:
+Install steps per scenario (`install_scenario`, see [The installer](#the-installer-do_main)):
 
-1. **Script:** write `<hooks dir>/reprostim-<scenario>` (atomic temp file + rename, mode `0755`)
-   when it is missing, has an older `reprostim-hook-version`, or with `--force`. A script with the
-   same version is left alone ("already installed").
-2. **Hook file:**
-   - no `pre-commit-annex`: copy the default hook (mode `0755`), then patch in the template;
-   - file exists without the block: patch in (append) the template, keep existing content;
-   - block already present and identical: do nothing, report "already installed";
-   - block present but different (older version): replace only the block;
-   - `--force`: always rewrite the block.
+1. **Hook file:** the hook is loaded; when it is missing the buffer starts from the packaged
+   default hook. When the scenario's block is already there and `--force` is not given, nothing
+   more happens for this scenario (the script is not looked at either). Otherwise the template is
+   patched in: appended when there is no block, the block replaced when there is one (only with
+   `--force`), foreign content is kept. The hook is then written with `save_hook` (a new hook gets
+   `0755`, an existing one keeps its mode).
+2. **Script** (only `videos-curation`): `<hooks dir>/reprostim-videos-curation` is written, mode
+   `0755`, when it is missing or its text differs from the packaged one. An identical script is
+   left alone.
 3. The hooks directory comes from `git rev-parse --git-path hooks`, which handles worktrees,
-   submodules (`.git` as a file) and `core.hooksPath`. All writes are atomic.
+   submodules (`.git` as a file) and `core.hooksPath`. Writes are plain open/write, **not atomic**.
 
 Hooks are not versioned with the dataset, so the command must be re-run on each clone.
 
@@ -246,20 +247,22 @@ by hand; this scenario makes it a command, with a visible comment in the hook.
 - **`bids-inject` check:** quiet when `get_installed_scenarios(d)` contains `VIDEOS_CURATION` **or**
   `NO_ACTION`. One generic `no-action` silences the warning for every scenario; per-scenario
   opt-outs can come later if that is too coarse.
-- **Exclusive with `videos-curation`** (proposal): installing `no-action` into a hook that has the
-  `videos-curation` block is refused unless `--force`, because it would quietly switch the
-  protection off; installing `videos-curation` over `no-action` replaces the `no-action` block and
-  says so. If both blocks exist anyway, `videos-curation` is still active (its block runs the
-  script).
-- **Visibility:** installing it prints a line that new files will NOT be marked.
+- **Exclusive with `videos-curation`** (proposal, **not implemented now**): the installer does not
+  check the other scenario. `no-action` goes into a hook that has the `videos-curation` block, and
+  `videos-curation` goes into one that has the `no-action` block, so both blocks can exist; then
+  `videos-curation` is still active (its block runs the script) and the warning is silent. The
+  proposal was: refuse `no-action` over `videos-curation` without `--force`, replace the
+  `no-action` block when installing `videos-curation`, and reject both in one run.
+- **Visibility** (**not implemented now**): installing it prints nothing; the proposal was a line
+  saying that new files will NOT be marked. The comment in the template says so.
 - **Not a flag:** a per-run switch (`bids-inject --annex-hooks ignore`, a config key) would
   silence the warning without touching `.git/hooks`; that is
   [Open Question #3](#open-questions--todos). The hook is per clone and not versioned, a flag is
   per run or per user, so they are complementary.
 
-**Status:** the enum member, the token, the template stub, the CLI choice, the detection in
-`get_installed_scenarios` and the quiet `bids-inject` check (`_check_annex_hooks`) are implemented
-and tested; the installer and the exclusivity rule are not.
+**Status:** implemented and tested: the enum member, the token, the template, the CLI choice, the
+detection in `get_installed_scenarios`, the quiet `bids-inject` check (`_check_annex_hooks`) and
+the install. Not implemented: the exclusivity rule and the visibility line above.
 
 ---
 
@@ -482,10 +485,10 @@ non-repository or a missing `git`, and both only read: they never import git-ann
 |---|---|---|
 | `is_annex_dataset(dataset_home)` | `bool` | The dataset is a git repository with git-annex initialized |
 | `get_git_hooks_path(git_home, hook_name=None)` | `Optional[str]` | Absolute path of the git hooks directory, or of the hook file `hook_name` inside it; `None` when it cannot be resolved (not a repository, missing directory, no `git`) |
-| `get_installed_scenarios(dataset_home)` | `Set[Scenario]` | Scenarios whose `BEGIN`/`END` marker lines are found in `<hooks dir>/pre-commit-annex`, empty when there is no hook file |
+| `get_installed_scenarios(dataset_home=None, text_buf=None)` | `Set[Scenario]` | Scenarios whose `BEGIN`/`END` marker lines are found in `<hooks dir>/pre-commit-annex`, empty when there is no hook file; an already loaded `text_buf` is used instead of reading the hook (`dataset_home` is then ignored) |
 
 Naming: `get_*` is the lookup prefix used across the codebase (`check_*` suggests a boolean or a
-status code); "installed" is the term of the command and of its "already installed" message; the
+status code); "installed" is the term of the command and of the scenarios it installs; the
 result holds `Scenario` members, not strings.
 
 ### Hooks path
@@ -520,8 +523,9 @@ Detection rule of `get_installed_scenarios`:
   line that only mentions the token, has just one of the two markers, or has the `END` before
   the `BEGIN`, does not count. `\n` and `\r\n` endings and a missing final newline behave the same.
   A hand-made hook with just the two comment lines counts as installed.
-- It does **not** check that the script exists or is up to date: that is the installer's
-  "already installed / outdated" logic, which compares the block and the script version.
+- It does **not** check that the script exists or is up to date. The installer treats a scenario
+  with a block as installed and skips it (a differing block is replaced only with `--force`); the
+  script is compared by text when the installer gets to it.
 - If [Open Question #1](#open-questions--todos) shows that the hook is invoked from another file
   (for example `pre-commit`), the lookup must read the file the installer writes.
 
@@ -551,9 +555,8 @@ warn(...)
 - The check never changes the exit code (warning only, see
   [Open Question #3](#open-questions--todos)). `inject.py` imports only `Scenario`,
   `is_annex_dataset` and `get_installed_scenarios`, never git-annex or DataLad.
-- Note: until the installer is implemented, `setup-annex-hooks` itself raises
-  `NotImplementedError`, so the command named in the message does not work yet; creating the
-  no-action hook by hand is the only working way to silence the warning.
+- The command named in the message, `setup-annex-hooks`, is implemented (see
+  [The installer](#the-installer-do_main)); creating a no-action hook by hand also silences it.
 
 ---
 
@@ -567,9 +570,12 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
   template contains the token and matching BEGIN/END lines.
 - Template: composed with the default hook, exits `0` with the script present, missing, not
   executable and failing, also in a foreign hook with `set -e`.
-- Install: fresh file (default + template), append to a foreign hook, idempotent re-run,
-  replace outdated block, outdated script version, `--force`, `--dry-run`, exec bits set,
-  unknown scenario, non-repo, repo without annex.
+- Install: fresh file (default + template), append to a foreign hook (bytes, CRLF and mode kept),
+  idempotent re-run (bytes and mtime), an installed block kept without `--force` and replaced with
+  it, a differing and an identical script, `--dry-run`, duplicates, `no-action` has no script,
+  `install_scenario` with an `AhContext`, `AhContext` fields and validation, a write error raising
+  `OSError`, subdirectory, `core.hooksPath`, non-repo, repo without annex; a real `git commit`
+  marks a new video.
 - CLI: choices equal `[s.value for s in Scenario]`.
 - Hook behavior: new `.mkv` and `_scans.tsv` get the field; a plain-git file, a non-matching
   annexed file, a modified file and a file with an existing value do not; mixed commit with all
@@ -592,12 +598,89 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
 
 ---
 
+## The installer: `do_main`
+
+`do_main(dataset_home, scenarios, dry_run, force, verbose, out_func) -> int` is what
+`reprostim setup-annex-hooks` runs. It returns `0` on success (also when everything is already
+installed) and `1` when the dataset is not a git-annex dataset; the command passes the result to
+`ctx.exit` as the other commands do.
+
+**Context.** `AhContext` is a pydantic model (like `BiContext` of `bids-inject`) with the common
+parameters of the run: `dataset_home` (default `.`), `scenarios` (a list of `Scenario`; values such
+as `"videos-curation"` are converted, an unknown one is a validation error), `dry_run`, `force`,
+`verbose` (all `False` by default) and `out_func` (any callable, `print` by default).
+`do_main` keeps the same keyword parameters, which the command passes, builds an `AhContext` from
+them and hands it to `install_scenario(ctx, scenario)`.
+
+**Scenario registry.** `_SCENARIO_METADATA` maps a `Scenario` to a dict with the `token`, the
+`template` file and the `script` file (or `None`): `videos-curation` has the token
+`REPROSTIM-VIDEOS-CURATION`, its template and the script `reprostim-videos-curation`; `no-action`
+has `REPROSTIM-NO-ACTION`, its template and no script. A new scenario is one more entry.
+`get_installed_scenarios` still tests the two tokens with plain `if`s; moving it onto the registry
+is a small cleanup that is left for later.
+
+**Steps**
+1. `is_annex_dataset` is false (not a repository, or no git-annex) → `ERROR: ... is not a
+   git-annex dataset ...` through `out_func`, return `1`, nothing written.
+2. `install_scenario(ctx, scenario)` runs for each scenario of the list, in order:
+   1. `load_hook(dataset_home, "pre-commit-annex")`; when the hook is missing (`None`) the buffer
+      starts from the packaged default hook.
+   2. `get_installed_scenarios(dataset_home, text_buf=buffer)`: when the scenario is already
+      there and `--force` is not given, the scenario is **skipped** (logged at debug level): the
+      block is not compared with the template, so an outdated block stays, and the script is not
+      looked at.
+   3. `_patch_block` puts the template into the buffer: appended when there is no block, replaced
+      when there is one (reached only with `--force`). The rest of the hook is not touched.
+   4. Unless `--dry-run`: `save_hook` writes the hook (a new hook gets `0755`, an existing one
+      keeps its mode), then the script (see below) is copied when the scenario has one.
+3. `do_main` returns `0`.
+
+**Script.** `_copy_script(dataset_home, script)` copies `reprostim-videos-curation` to the hooks
+directory when it is missing or its text differs from the packaged one; an identical script is not
+touched. A write sets mode `0755` and creates the hooks directory if needed. The script is a
+managed file: a local edit is overwritten. The `# reprostim-hook-version: N` line in it is a
+comment for people and is never read.
+
+**Options.** `--dry-run` runs the same steps but writes nothing, not even the hooks directory.
+`--force` makes an installed scenario be patched again, so an outdated block is replaced with the
+packaged template. `--verbose` has no effect on the output yet. The hooks directory comes from
+`get_git_hooks_path` (worktrees, submodules, `core.hooksPath`).
+
+**Output.** The installer prints nothing on success or in a dry run: its progress goes to the
+logger at debug level. `out_func` is used only for the `ERROR` line of step 1.
+
+**Errors.** An `OSError` while writing (for example a directory where the hook should be)
+propagates from `do_main`; there is no `ERROR:` line and no exit code for it.
+
+**Not implemented (decision pending).** The first installer design had these, they are not in the
+current code:
+- checks before any write, so that a refused install leaves the dataset untouched: a half block
+  (`# BEGIN <token>` without a later `# END <token>`) refused instead of getting a second block
+  appended, `videos-curation` and `no-action` in one run rejected, and `no-action` into a hook with
+  the `videos-curation` block refused unless `--force`;
+- `videos-curation` over a `no-action` block replacing it;
+- messages through `out_func` (`installed`, `updated`, `already installed`, `would be ...`, the
+  `no-action` NOTE that new files will NOT be marked, `--verbose` details);
+- an `ERROR:` line and exit code `1` for a write error;
+- replacing an outdated block without `--force`;
+- repairing the script when the block is already present;
+- deduplicating the scenario list (a repeated scenario is skipped on its second pass only because
+  the first pass has written the block; in a dry run it is handled twice).
+
+**`pre-commit-annex` is run by git-annex.** An end-to-end test installs the hook into a real
+git-annex repository, runs `git annex add` and `git commit` and checks that the new video is
+marked and a non-matching file is not. So the installer writes only `pre-commit-annex`, not
+`pre-commit` (Open Question #1 for plain `git commit` is answered; `datalad save` / `datalad run`
+are still to be checked).
+
+---
+
 ## Open Questions / TODOs
 
-1. **Hook name and invocation.** Plain git runs only `pre-commit`; the issue names
-   `.git/hooks/pre-commit-annex`. Verify how git-annex's own `pre-commit` hook and DataLad treat
-   `pre-commit-annex` (is it chained automatically, or must the installer also touch `pre-commit`?).
-   This decides whether the installer writes more than one file.
+1. **Hook name and invocation.** *Answered for `git commit`:* git-annex's own `pre-commit` hook
+   runs `pre-commit-annex`, an end-to-end test with a real annex repository shows the installed
+   hook marks the new video, so the installer writes only `pre-commit-annex`. Still to confirm
+   under `datalad save` / `datalad run`.
 2. **Metadata timing.** *Partly answered:* `git annex metadata` works inside a `pre-commit` hook
    for staged, not yet committed files (locked and unlocked), verified with git-annex
    10.20261113 and a real `git commit`. Still to confirm under `datalad save` / `datalad run`.

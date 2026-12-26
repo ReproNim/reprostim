@@ -2,17 +2,20 @@
 
 Tracks implementation progress against [annex-hooks-spec.md](annex-hooks-spec.md).
 
-**Status: partially implemented** — the `reprostim-videos-curation` script is implemented and
-tested, and so are `is_annex_dataset` and `get_installed_scenarios`; the command (`do_main`) and
-the installer are still stubs. Items marked *(proposal)* come from the spec's own
+**Status: the installer is implemented in a simplified form** — the `reprostim-videos-curation`
+script, the detection API, the `TextBuffer` helpers and `do_main` are implemented and tested; the
+rules of the first installer design that the current code does not have are unticked below, see
+"Installer: decisions pending". Items marked *(proposal)* come from the spec's own
 design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ---
 
 ## Design decisions to settle first
 
-- [ ] Verify how `pre-commit-annex` is invoked by git-annex / DataLad; decide if `pre-commit` must
-      be touched too (spec Open Question #1)
+- [x] `pre-commit-annex` is run by git-annex's own `pre-commit` hook: verified end to end with a
+      real `git commit` (`test_do_main_installed_hook_marks_files_in_a_real_commit`), so `pre-commit`
+      is not touched (spec Open Question #1)
+- [ ] Verify the same under `datalad save` / `datalad run` (spec Open Question #1)
 - [x] Verify `git annex metadata` works in `pre-commit` for staged files (locked and unlocked, real
       `git commit`, git-annex 10.20261113) (#2)
 - [ ] Verify the same under `datalad save` / `datalad run` (#2)
@@ -23,8 +26,10 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `.template`, standalone script), not in Python strings
 - [x] Assets folder: `assets/bids/annex_hooks/` (was `assets/bids/hooks/`), mirrors the module name
 - [x] Add scenario `no-action` (explicit opt-out, name confirmed, see spec "Scenario `no-action`")
-- [ ] Decide exclusivity of `no-action` and `videos-curation` (proposal: refuse `no-action` over
-      `videos-curation` without `--force`, replace `no-action` when installing `videos-curation`)
+- [ ] Exclusivity of `no-action` and `videos-curation` (proposal: refuse `no-action` over
+      `videos-curation` without `--force`, replace the `no-action` block when installing
+      `videos-curation`, error when both are asked in one run): **not implemented now**, both
+      blocks can exist
 - [x] Template suffix: `.template` (was `.fragment`); `.patch` rejected (looks like a diff);
       installer API to use `patch_*` names, see spec "Hook assets"
 - [ ] Decide matched files: video extension list, configurable or not, and whether `*_events.tsv`
@@ -50,23 +55,28 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] Detect `Scenario.NO_ACTION` in `get_installed_scenarios` (own `BEGIN/END REPROSTIM-NO-ACTION`
       lines, `_has_block`), tested in `tests/bids/test_annex_hooks.py` (marker lines, packaged
       default + template, both scenarios, no cross-detection, incomplete or mixed markers)
-- [ ] Scenario registry (`Scenario -> token + template + script`, the script is optional: `no-action`
-      has none), needed by the installer; then
-      `get_installed_scenarios` loops over it (today: a plain `if` for `videos-curation`)
-- [ ] Asset loader helper over `importlib.resources` (`assets/bids/annex_hooks/`)
+- [x] Scenario registry `_SCENARIO_METADATA` (`Scenario -> token + template + script`, the script is
+      optional: `no-action` has none)
+- [x] `AhContext` pydantic model (`dataset_home`, `scenarios`, `dry_run`, `force`, `verbose`,
+      `out_func`); `do_main` builds it from its parameters and passes it to
+      `install_scenario(ctx, scenario)` (tests in `tests/bids/test_annex_hooks.py`)
+- [ ] `get_installed_scenarios` loops over the registry (today: plain `if`s for the two tokens)
+- [x] Asset loader helper over `importlib.resources` (`_get_assets_hooks_dir`)
 - [x] Hooks dir resolution: `get_git_hooks_path` (worktrees, submodules, `core.hooksPath`)
-- [ ] Install logic per scenario
-  - [ ] Write the standalone script (missing / older `reprostim-hook-version` / `--force`),
-        atomic, mode `0755`
-  - [ ] No `pre-commit-annex`: copy the default hook, then patch in the template
-  - [ ] Existing hook without the block: patch in (append) the template, keep other content
-  - [ ] Identical block: unchanged ("already installed"); different block: replace only the block
-  - [ ] `--force` rewrites the block
-- [ ] Atomic writes, modes `0755` set explicitly (`importlib.resources` drops file modes)
+- [x] Install logic per scenario (`do_main` + `install_scenario`, see spec "The installer")
+  - [x] Write the standalone script (missing or its text differs, the version line is only a
+        comment), mode `0755` set explicitly (`importlib.resources` drops file modes)
+  - [x] No `pre-commit-annex`: copy the default hook, then patch in the template
+  - [x] Existing hook without the block: patch in (append) the template, keep other content
+  - [x] Scenario already installed: skipped, the hook and the script are not touched
+  - [x] `--force`: patch the block again, an outdated block is replaced
+  - [ ] Half block (BEGIN without END): **not checked now**, a second block is appended
+- [ ] Atomic writes: `save_hook` is a plain open/write, not a temp file + rename (decide if needed)
 - [x] `is_annex_dataset(dataset_home) -> bool`
 - [x] `get_git_hooks_path(dataset_home, hook_name=None) -> Optional[str]` — absolute hooks dir or
       hook file path via `git rev-parse --git-path hooks`; `None` when unresolved; never raises
-- [x] `get_installed_scenarios(dataset_home) -> Set[Scenario]`
+- [x] `get_installed_scenarios(dataset_home=None, text_buf=None) -> Set[Scenario]` (an already
+      loaded `text_buf` replaces reading the hook)
 - [x] Implement `is_annex_dataset`: one call, `git config --local --get-regexp '^annex\.uuid'`,
       true when the output contains `annex.uuid`; never raises
 - [x] Implement `get_installed_scenarios`: hook path via `get_git_hooks_path`; installed when a
@@ -138,18 +148,21 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 
 ## CLI — `src/reprostim/cli/cmd_setup_annex_hooks.py`
 
-- [ ] Installing `no-action` prints that new files will NOT be marked
+- [ ] Installing `no-action` prints that new files will NOT be marked: **not implemented now**
+      (the installer prints nothing, progress goes to the debug log)
 
 - [x] `-d / --dataset`
-- [x] Command stub registered in `entrypoint.py`, `do_main` raises `NotImplementedError`
+- [x] Command registered in `entrypoint.py`, calls `do_main` (the installer)
 - [x] `-s / --scenarios` (repeatable, default `videos-curation`, second choice `no-action`); literal `click.Choice` values,
       converted to `Scenario` inside the command, implementation imported lazily
 - [x] `-n / --dry-run`
-- [x] `-f / --force`
+- [x] `-f / --force` (patch an installed scenario again; the help text still says "Install the
+      'no-action' scenario even if the hook already has the 'videos-curation' block")
 - [x] `-v / --verbose`
 - [x] Unknown scenario → usage error listing available ones
-- [ ] Non-repo / non-annex dataset → non-zero exit code per
-      [cli/exit-codes-spec.md](../cli/exit-codes-spec.md)
+- [x] Non-repo / non-annex dataset → exit code `1` per
+      [cli/exit-codes-spec.md](../cli/exit-codes-spec.md) (`ctx.exit(res)`)
+- [ ] Write error → `ERROR:` line and exit code `1` (today the `OSError` propagates)
 - [ ] Config section `setup_annex_hooks` in the config schema, if options are configurable
       (see [cli/config-spec.md](../cli/config-spec.md))
 
@@ -171,9 +184,8 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       `tests/bids/test_inject_annex_hook_warning.py` (both modes, both scenarios installed, still
       warns for incomplete or mixed markers)
 - [ ] Decide whether `--metadata-only` should stay silent (it warns today, see spec Open Question #3)
-- [ ] Message points to `setup-annex-hooks`, which is still a stub: implement it (until then the
-      only working way to silence the warning is a hand-made no-action hook with the BEGIN/END lines,
-      which the message no longer mentions)
+- [x] Message points to `setup-annex-hooks`, which is now implemented (a hand-made no-action hook
+      with the BEGIN/END lines also silences the warning, the message does not mention it)
 
 ## Tests — `tests/bids/test_annex_hooks.py`
 
@@ -186,9 +198,18 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [ ] Template: composed with the default hook, exits `0` with the script present, missing and
       not executable (warns on stderr when missing)
 - [ ] Skip when `git` / `git-annex` unavailable
-- [ ] Install: fresh, append to foreign hook, idempotent, replace outdated, `--force`,
-      `--dry-run`, unknown scenario, non-repo, non-annex repo
-- [ ] Hook: new `.mkv` and `_scans.tsv` marked
+- [x] Install (`do_main` / `install_scenario`, `tests/bids/test_annex_hooks.py`): fresh, append to
+      foreign hook with CRLF and bad bytes and mode kept, idempotent (bytes and mtime), an
+      installed block kept without `--force` and replaced with it, a differing and an identical
+      script, `--dry-run`, duplicates, `no-action` has no script, non-annex repo, non-repo, write
+      error raises `OSError`, subdirectory, `core.hooksPath`
+- [x] `AhContext`: defaults, kept values, scenario conversion, unknown scenario, non-callable
+      `out_func`, no shared default list
+- [ ] Tests for the pending rules above once they are decided (exclusivity, half block, messages,
+      exit code for a write error)
+- [x] Hook: new video marked in a real `git commit`, a non-matching file not
+      (`test_do_main_installed_hook_marks_files_in_a_real_commit`)
+- [ ] Hook: new `_scans.tsv` and `_events.tsv` marked through the installed hook
 - [ ] Hook: plain-git file, non-matching annexed file, modified file, already-marked file
       are not changed
 - [ ] Hook: mixed commit; `git annex add` + `git commit`; `datalad save` when available
@@ -202,3 +223,28 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       missing directory, no `git`, hook path is a directory
 - [x] `bids-inject` / `bids-qr-inject`: warning when annex dataset and scenario not installed,
       none when installed / non-annex / `--dry-run` (`test_inject_annex_hook_warning.py`)
+
+## Installer: decisions pending
+
+The installer was simplified; these were in the first design and are not in the current code (see
+spec "The installer", "Not implemented"). Decide for each: bring it back, or drop it from the spec.
+
+- [ ] Checks before any write (half block, both scenarios in one run, `no-action` over
+      `videos-curation`) so that a refused install changes nothing
+- [ ] `videos-curation` over a `no-action` block: replace it
+- [ ] Messages through `out_func` (installed / updated / already installed / would be ..., the
+      `no-action` NOTE, `--verbose`) so that the command is not silent
+- [ ] Write errors → `ERROR:` line and exit code `1`
+- [ ] Replace an outdated block without `--force`
+- [ ] Repair a missing or differing script when the block is already there
+- [ ] Deduplicate `scenarios` in `do_main` (it loops over the raw list, `ctx.scenarios` is the
+      validated one)
+- [ ] Script is written after the hook; write it first so the hook never calls a missing script
+- [ ] `_copy_script`: use `save_hook` / `load_hook` (lossless read, keep the mode of an existing
+      script, `0755` for a new one), guard `path is None`, remove the duplicated `logger.error`
+- [ ] `get_installed_scenarios(dataset_home=None, text_buf=None)`: `Optional[str]` for
+      `dataset_home` and a guard for both being `None`; E252 spacing
+- [ ] Docstrings of `do_main` (still mentions messages, exit code `1` for errors, the `--force`
+      meaning) and `install_scenario` (still the old script-copy text) and the `--force` help of
+      the command
+- [ ] `annex_hooks.py` passes `black` and flake8 (lines over 89 characters, E252)
