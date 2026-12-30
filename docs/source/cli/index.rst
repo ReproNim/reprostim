@@ -15,6 +15,7 @@ Command-Line Interface
     list-displays
     monitor-displays
     qr-parse
+    setup-annex-hooks
     split-video
     timesync-stimuli
     video-audit

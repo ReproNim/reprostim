@@ -1,0 +1,101 @@
+#!/bin/sh
+# reprostim-hook-version: 1
+#
+# Scenario "videos-curation" of "reprostim setup-annex-hooks" (issue #287):
+#   For every file newly added to the commit (media, *_events.tsv,
+#   and *_scans.tsv files) under git-annex, set
+#   distribution-restrictions=sensitive-uncurated
+#   unless the field is already set.
+#
+# Matched file names (the directory part is ignored):
+#   media   : *_audio.*, *_video.*, *_audiovideo.* (also with a ReproIn
+#             suffix, e.g. *_audiovideo__dup-01.mkv), except *.json sidecars
+#   events  : *_events.tsv, *_events__*.tsv
+#   scans   : *_scans.tsv
+#
+# Only files newly added to the commit are touched: modified, renamed or
+# deleted files are not, and neither are files not managed by git-annex.
+# A value of the field set earlier (e.g. by a reviewer) is never overwritten.
+#
+# This script never blocks the commit: problems are reported on stderr and the
+# exit code is always 0. See .ai/bids/annex-hooks-spec.md.
+
+FIELD="distribution-restrictions"
+VALUE="sensitive-uncurated"
+PROG="reprostim-videos-curation"
+
+warn() {
+    echo "$PROG: $*" >&2
+}
+
+# Succeed if the path (file name part) is one of the files to be marked.
+is_target() {
+    case "${1##*/}" in
+        *.json)
+            return 1
+            ;;
+        *_audio.* | *_video.* | *_audiovideo.* | \
+            *_audio__*.* | *_video__*.* | *_audiovideo__*.*)
+            return 0
+            ;;
+        *_events.tsv | *_events__*.tsv | *_scans.tsv)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Succeed if the staged path is managed by git-annex: a symlink into
+# .git/annex/objects (locked file) or a small pointer file (unlocked file).
+is_annexed() {
+    _mode=$(git ls-files -s -- "$1" | cut -c1-6)
+    case "$_mode" in
+        120000)
+            _content=$(git cat-file blob ":$1")
+            case "$_content" in
+                *annex/objects/*) return 0 ;;
+            esac
+            ;;
+        100644 | 100755)
+            # an annex pointer file is tiny, do not read big regular files
+            _size=$(git cat-file -s ":$1")
+            if [ "${_size:-0}" -lt 1024 ]; then
+                _content=$(git cat-file blob ":$1")
+                case "$_content" in
+                    /annex/objects/*) return 0 ;;
+                esac
+            fi
+            ;;
+    esac
+    return 1
+}
+
+if ! command -v git-annex >/dev/null 2>&1; then
+    warn "git-annex not found, nothing marked"
+    exit 0
+fi
+
+# hooks run in the work tree root, make sure of it
+cd "$(git rev-parse --show-toplevel)" || exit 0
+
+# NUL-separated names are turned into lines: only names containing a newline
+# are not supported, which is not a case for BIDS datasets
+git diff --cached --name-only --diff-filter=A -z | tr '\0' '\n' |
+    while IFS= read -r _path; do
+        [ -n "$_path" ] || continue
+        is_target "$_path" || continue
+        is_annexed "$_path" || continue
+
+        _current=$(git annex metadata -g "$FIELD" -- "$_path" 2>/dev/null)
+        if [ -n "$_current" ]; then
+            continue
+        fi
+
+        if _out=$(git annex metadata -s "$FIELD=$VALUE" -- "$_path" 2>&1); then
+            echo "$PROG: $_path: $FIELD=$VALUE"
+        else
+            warn "failed to set $FIELD for $_path: $_out"
+        fi
+    done
+
+exit 0

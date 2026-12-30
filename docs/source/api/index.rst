@@ -10,6 +10,7 @@ API Reference
    :toctree: generated
 
    audio.audiocodes
+   bids.annex_hooks
    bids.dt
    bids.inject
    bids.media

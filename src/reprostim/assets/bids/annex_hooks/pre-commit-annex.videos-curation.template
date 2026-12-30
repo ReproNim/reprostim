@@ -1,0 +1,3 @@
+# BEGIN REPROSTIM-VIDEOS-CURATION (do not touch, automatically managed by reprostim setup-annex-hooks)
+"$(git rev-parse --git-path hooks)/reprostim-videos-curation" || echo "reprostim-videos-curation failed or not found, ignored" >&2
+# END REPROSTIM-VIDEOS-CURATION
