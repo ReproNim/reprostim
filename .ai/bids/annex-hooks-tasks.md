@@ -68,9 +68,12 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
         comment), mode `0755` set explicitly (`importlib.resources` drops file modes)
   - [x] No `pre-commit-annex`: copy the default hook, then patch in the template
   - [x] Existing hook without the block: patch in (append) the template, keep other content
-  - [x] Scenario already installed: skipped, the hook and the script are not touched
-  - [x] `--force`: patch the block again, an outdated block is replaced
-  - [ ] Half block (BEGIN without END): **not checked now**, a second block is appended
+  - [x] Scenario already installed: skipped, neither the block nor the script is touched
+  - [x] `--force`: patch the block again (an outdated block is replaced) and copy the script again
+        if it differs
+  - [x] Half block (BEGIN without END): `do_main` refuses it before any write (`ERROR:`, exit
+        code `1`), also with `--force` and in a dry run; part of `validate_installed_hooks`
+  - [x] Script written before the hook (never the other way round)
 - [ ] Atomic writes: `save_hook` is a plain open/write, not a temp file + rename (decide if needed)
 - [x] `is_annex_dataset(dataset_home) -> bool`
 - [x] `get_git_hooks_path(dataset_home, hook_name=None) -> Optional[str]` — absolute hooks dir or
@@ -156,8 +159,8 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 - [x] `-s / --scenarios` (repeatable, default `videos-curation`, second choice `no-action`); literal `click.Choice` values,
       converted to `Scenario` inside the command, implementation imported lazily
 - [x] `-n / --dry-run`
-- [x] `-f / --force` (patch an installed scenario again; the help text still says "Install the
-      'no-action' scenario even if the hook already has the 'videos-curation' block")
+- [x] `-f / --force` (patch an installed scenario again; the help text says "Rewrite the scenario
+      hook block even if it is already installed and up to date")
 - [x] `-v / --verbose`
 - [x] Unknown scenario → usage error listing available ones
 - [x] Non-repo / non-annex dataset → exit code `1` per
@@ -205,8 +208,18 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
       error raises `OSError`, subdirectory, `core.hooksPath`
 - [x] `AhContext`: defaults, kept values, scenario conversion, unknown scenario, non-callable
       `out_func`, no shared default list
-- [ ] Tests for the pending rules above once they are decided (exclusivity, half block, messages,
-      exit code for a write error)
+- [x] `validate_installed_hooks(ctx) -> List[str]`: reads the installed hook and validates it for
+      the scenarios of the context before any write (half block check, replaces
+      `_check_half_block`); `do_main` prints each problem as `ERROR:` and returns `1`;
+      `install_scenario` does not call it; tests (a real repo each): valid hooks, half block,
+      full path in the message, only the scenarios of the context, every problem reported,
+      repeated scenario, read again on every call, no repository, nothing written
+- [x] Half block: refused with nothing written (also `--force`, dry run, a later scenario of the
+      list), lone `END` and another scenario's `BEGIN` allowed
+- [x] Script: kept when the block is there, refreshed / restored with `--force`, a differing
+      script replaced when the block is missing, written before the hook, left alone in a dry run
+- [ ] Tests for the other pending rules once they are decided (exclusivity, messages, exit code
+      for a write error)
 - [x] Hook: new video marked in a real `git commit`, a non-matching file not
       (`test_do_main_installed_hook_marks_files_in_a_real_commit`)
 - [ ] Hook: new `_scans.tsv` and `_events.tsv` marked through the installed hook
@@ -229,22 +242,31 @@ design (see spec "Open Questions / TODOs"). Issue: #287.
 The installer was simplified; these were in the first design and are not in the current code (see
 spec "The installer", "Not implemented"). Decide for each: bring it back, or drop it from the spec.
 
-- [ ] Checks before any write (half block, both scenarios in one run, `no-action` over
+- [x] Half block refused before any write by `do_main` (done)
+- [ ] `install_scenario` called on its own does not validate: a half block gets a second block
+      (and `--force` would then delete the foreign lines between them); validate there too, or
+      document it as internal
+- [ ] The other checks before any write (both scenarios in one run, `no-action` over
       `videos-curation`) so that a refused install changes nothing
 - [ ] `videos-curation` over a `no-action` block: replace it
 - [ ] Messages through `out_func` (installed / updated / already installed / would be ..., the
       `no-action` NOTE, `--verbose`) so that the command is not silent
 - [ ] Write errors → `ERROR:` line and exit code `1`
 - [ ] Replace an outdated block without `--force`
-- [ ] Repair a missing or differing script when the block is already there
+- [ ] Repair a missing or differing script when the block is already there (it is copied only
+      after the "already installed" skip now, so it needs `--force`)
 - [ ] Deduplicate `scenarios` in `do_main` (it loops over the raw list, `ctx.scenarios` is the
       validated one)
-- [ ] Script is written after the hook; write it first so the hook never calls a missing script
+- [x] Script is written before the hook so it never calls a missing script (done)
+- [ ] A validation error is printed twice on the console (`logger.error` and `out_func`): keep one
+- [ ] `validate_installed_hooks` re-reads the hook that `install_scenario` loads again; a buffer
+      parameter was removed
 - [ ] `_copy_script`: use `save_hook` / `load_hook` (lossless read, keep the mode of an existing
       script, `0755` for a new one), guard `path is None`, remove the duplicated `logger.error`
 - [ ] `get_installed_scenarios(dataset_home=None, text_buf=None)`: `Optional[str]` for
-      `dataset_home` and a guard for both being `None`; E252 spacing
-- [ ] Docstrings of `do_main` (still mentions messages, exit code `1` for errors, the `--force`
-      meaning) and `install_scenario` (still the old script-copy text) and the `--force` help of
-      the command
-- [ ] `annex_hooks.py` passes `black` and flake8 (lines over 89 characters, E252)
+      `dataset_home` and a guard for both being `None`
+- [ ] Docstrings: `do_main` (still says nothing is written until all the scenarios pass the checks
+      for every error, mentions messages, and describes `force` as the `no-action` rule) and
+      `install_scenario` (still the old script-copy text); `AhContext.force` has the same old
+      description
+- [x] `annex_hooks.py` passes `black` and flake8 (done)

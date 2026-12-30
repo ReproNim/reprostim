@@ -30,6 +30,7 @@ from reprostim.bids.annex_hooks import (
     is_annex_dataset,
     load_hook,
     save_hook,
+    validate_installed_hooks,
 )
 
 
@@ -2196,4 +2197,261 @@ def test_install_scenario_dry_run_writes_nothing(annex_repo):
     ctx = AhContext(dataset_home=annex_repo, dry_run=True)
     install_scenario(ctx, Scenario.VIDEOS_CURATION)
     assert not os.path.exists(_hook_path(annex_repo))
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))
+
+
+# ---------------------------------------------------------------------------
+# do_main: a half block is refused, the script is refreshed (git only)
+# ---------------------------------------------------------------------------
+
+FOREIGN_LINE = "echo IMPORTANT-FOREIGN-LINE\n"
+HALF_VC = f"#!/bin/sh\n# BEGIN {TOKEN_VIDEOS_CURATION}\n{FOREIGN_LINE}"
+
+
+def _snapshot(repo):
+    """Bytes of every file in the hooks directory, to tell that nothing changed."""
+    hooks = os.path.join(repo, ".git", "hooks")
+    return {
+        n: _read_bytes(os.path.join(hooks, n))
+        for n in sorted(os.listdir(hooks))
+        if os.path.isfile(os.path.join(hooks, n))
+    }
+
+
+@needs_git
+def test_do_main_half_block_is_refused_and_nothing_is_written(annex_repo):
+    _write_hook(annex_repo, HALF_VC)
+    before = _snapshot(annex_repo)
+    res, out = _install(annex_repo)
+    assert res == 1
+    assert out.startswith("ERROR: ")
+    assert f"# BEGIN {TOKEN_VIDEOS_CURATION}" in out
+    assert "pre-commit-annex" in out
+    assert _snapshot(annex_repo) == before  # no new block, no script
+    assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))
+
+
+@needs_git
+def test_do_main_half_block_with_force_keeps_the_foreign_lines(annex_repo):
+    """--force must not replace the span from an orphan BEGIN to a new END."""
+    _write_hook(annex_repo, HALF_VC)
+    before = _snapshot(annex_repo)
+    res, out = _install(annex_repo, force=True)
+    assert res == 1
+    assert _snapshot(annex_repo) == before
+    assert FOREIGN_LINE in open(_hook_path(annex_repo)).read()
+
+
+@needs_git
+def test_do_main_half_block_end_only_is_not_a_half_block(annex_repo):
+    """A lone END is no BEGIN: the install appends a block, nothing is refused."""
+    _write_hook(annex_repo, f"#!/bin/sh\n# END {TOKEN_VIDEOS_CURATION}\n")
+    assert _install(annex_repo)[0] == 0
+    assert get_installed_scenarios(annex_repo) == {Scenario.VIDEOS_CURATION}
+
+
+@needs_git
+def test_do_main_half_block_of_another_scenario_does_not_matter(annex_repo):
+    _write_hook(annex_repo, HALF_VC)
+    assert _install(annex_repo, [Scenario.NO_ACTION])[0] == 0
+    assert get_installed_scenarios(annex_repo) == {Scenario.NO_ACTION}
+    assert FOREIGN_LINE in open(_hook_path(annex_repo)).read()
+
+
+@needs_git
+def test_do_main_half_block_of_a_later_scenario_stops_before_the_first_write(
+    annex_repo,
+):
+    _write_hook(annex_repo, HALF_VC)
+    before = _snapshot(annex_repo)
+    res, out = _install(annex_repo, [Scenario.NO_ACTION, Scenario.VIDEOS_CURATION])
+    assert res == 1
+    assert _snapshot(annex_repo) == before  # the no-action block is not written
+    assert get_installed_scenarios(annex_repo) == set()
+
+
+@needs_git
+def test_do_main_half_block_in_a_dry_run_is_also_refused(annex_repo):
+    _write_hook(annex_repo, HALF_VC)
+    res, out = _install(annex_repo, dry_run=True)
+    assert res == 1
+    assert "without a following" in out
+
+
+def _validate(repo, text, scenarios=(Scenario.VIDEOS_CURATION,)):
+    """Write the hook of the repository and validate it for the scenarios."""
+    _write_hook(repo, text)
+    return validate_installed_hooks(
+        AhContext(dataset_home=repo, scenarios=list(scenarios))
+    )
+
+
+@needs_git
+def test_validate_installed_hooks_valid_hooks(annex_repo):
+    begin = f"# BEGIN {TOKEN_VIDEOS_CURATION}\n"
+    end = f"# END {TOKEN_VIDEOS_CURATION}\n"
+    assert _validate(annex_repo, "") == []  # empty
+    assert _validate(annex_repo, "echo x\n") == []  # no markers
+    assert _validate(annex_repo, begin + end) == []  # a block
+    assert _validate(annex_repo, end) == []  # a lone END
+    assert _validate(annex_repo, end + begin + "echo\n" + end) == []  # END first
+    assert _validate(annex_repo, begin + end + begin + "echo\n") == []  # orphan last
+
+
+@needs_git
+def test_validate_installed_hooks_half_block(annex_repo):
+    begin = f"# BEGIN {TOKEN_VIDEOS_CURATION}\n"
+    end = f"# END {TOKEN_VIDEOS_CURATION}\n"
+    for text in (begin, begin + "echo x\n", end + begin):
+        errors = _validate(annex_repo, text)
+        assert len(errors) == 1
+        assert f"'# BEGIN {TOKEN_VIDEOS_CURATION}' without a following" in errors[0]
+        assert f"'# END {TOKEN_VIDEOS_CURATION}'" in errors[0]
+        assert errors[0].endswith("fix or remove it by hand")
+
+
+@needs_git
+def test_validate_installed_hooks_names_the_full_hook_path(annex_repo):
+    _write_hook(annex_repo, HALF_VC)
+    errors = validate_installed_hooks(
+        AhContext(dataset_home=annex_repo, scenarios=[Scenario.VIDEOS_CURATION])
+    )
+    assert len(errors) == 1
+    assert errors[0].startswith(get_git_hooks_path(annex_repo, "pre-commit-annex"))
+
+
+@needs_git
+def test_validate_installed_hooks_only_the_scenarios_of_the_context(annex_repo):
+    half_na = f"# BEGIN {TOKEN_NO_ACTION}\n"
+    assert _validate(annex_repo, half_na, [Scenario.VIDEOS_CURATION]) == []
+    assert len(_validate(annex_repo, half_na, [Scenario.NO_ACTION])) == 1
+    assert _validate(annex_repo, half_na, []) == []  # no scenarios, nothing to check
+
+
+@needs_git
+def test_validate_installed_hooks_reports_every_problem(annex_repo):
+    text = f"# BEGIN {TOKEN_VIDEOS_CURATION}\n# BEGIN {TOKEN_NO_ACTION}\n"
+    errors = _validate(annex_repo, text, [Scenario.VIDEOS_CURATION, Scenario.NO_ACTION])
+    assert len(errors) == 2
+    assert TOKEN_VIDEOS_CURATION in errors[0]
+    assert TOKEN_NO_ACTION in errors[1]
+
+
+@needs_git
+def test_validate_installed_hooks_a_repeated_scenario_is_reported_once(annex_repo):
+    text = f"# BEGIN {TOKEN_VIDEOS_CURATION}\n"
+    assert len(_validate(annex_repo, text, [Scenario.VIDEOS_CURATION] * 3)) == 1
+
+
+@needs_git
+def test_validate_installed_hooks_reads_the_hook_of_the_dataset(annex_repo):
+    ctx = AhContext(dataset_home=annex_repo, scenarios=[Scenario.VIDEOS_CURATION])
+    assert validate_installed_hooks(ctx) == []  # no hook yet
+    _write_hook(annex_repo, HALF_VC)
+    assert len(validate_installed_hooks(ctx)) == 1
+    _write_hook(annex_repo, "echo x\n")  # the hook is read again on every call
+    assert validate_installed_hooks(ctx) == []
+
+
+def test_validate_installed_hooks_without_a_repository_is_valid(tmp_path):
+    """No hook can be loaded, so there is nothing to validate."""
+    ctx = AhContext(dataset_home=str(tmp_path), scenarios=[Scenario.VIDEOS_CURATION])
+    assert validate_installed_hooks(ctx) == []
+
+
+@needs_git
+def test_validate_installed_hooks_does_not_write(annex_repo):
+    _write_hook(annex_repo, HALF_VC)
+    before = _snapshot(annex_repo)
+    ctx = AhContext(dataset_home=annex_repo, scenarios=[Scenario.VIDEOS_CURATION])
+    validate_installed_hooks(ctx)
+    assert _snapshot(annex_repo) == before
+
+
+@needs_git
+def test_do_main_reports_every_problem_and_writes_nothing(annex_repo):
+    _write_hook(annex_repo, f"{HALF_VC}# BEGIN {TOKEN_NO_ACTION}\n")
+    before = _snapshot(annex_repo)
+    res, out = _install(annex_repo, [Scenario.NO_ACTION, Scenario.VIDEOS_CURATION])
+    assert res == 1
+    lines = out.splitlines()
+    assert len(lines) == 2
+    assert all(line.startswith("ERROR: ") for line in lines)
+    assert _snapshot(annex_repo) == before
+
+
+@needs_git
+def test_do_main_outdated_script_is_kept_when_the_block_is_there(annex_repo):
+    """The script is looked at only when the scenario is installed (or --force)."""
+    assert _install(annex_repo)[0] == 0
+    hook, script = _hook_path(annex_repo), _hook_path(annex_repo, SCRIPT_NAME)
+    with open(script, "w") as f:
+        f.write("echo old script\n")
+    hook_before = _read_bytes(hook)
+    assert _install(annex_repo)[0] == 0
+    assert open(script).read() == "echo old script\n"
+    assert _read_bytes(hook) == hook_before
+
+
+@needs_git
+def test_do_main_force_refreshes_an_outdated_script(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    with open(script, "w") as f:
+        f.write("echo old script\n")
+    assert _install(annex_repo, force=True)[0] == 0
+    assert open(script).read() == _tpl(SCRIPT_NAME)
+    assert _mode(script) == 0o755
+
+
+@needs_git
+def test_do_main_missing_script_is_not_restored_when_the_block_is_there(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    os.remove(script)
+    assert _install(annex_repo)[0] == 0
+    assert not os.path.exists(script)
+
+
+@needs_git
+def test_do_main_force_restores_a_missing_script(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    os.remove(script)
+    assert _install(annex_repo, force=True)[0] == 0
+    assert open(script).read() == _tpl(SCRIPT_NAME)
+    assert _mode(script) == 0o755
+
+
+@needs_git
+def test_do_main_script_is_written_before_the_hook(annex_repo, monkeypatch):
+    """The hook must never call a script that is not there yet."""
+    order = []
+    import reprostim.bids.annex_hooks as ah
+
+    real_copy, real_save = ah._copy_script, ah.save_hook
+    monkeypatch.setattr(
+        ah, "_copy_script", lambda *a, **k: (order.append("script"), real_copy(*a, **k))
+    )
+    monkeypatch.setattr(
+        ah, "save_hook", lambda *a, **k: (order.append("hook"), real_save(*a, **k))[1]
+    )
+    assert _install(annex_repo)[0] == 0
+    assert order == ["script", "hook"]
+
+
+@needs_git
+def test_do_main_dry_run_leaves_an_outdated_script_alone(annex_repo):
+    assert _install(annex_repo)[0] == 0
+    script = _hook_path(annex_repo, SCRIPT_NAME)
+    with open(script, "w") as f:
+        f.write("echo old script\n")
+    assert _install(annex_repo, dry_run=True)[0] == 0
+    assert open(script).read() == "echo old script\n"
+
+
+@needs_git
+def test_do_main_no_action_installed_has_no_script_to_refresh(annex_repo):
+    assert _install(annex_repo, [Scenario.NO_ACTION])[0] == 0
+    assert _install(annex_repo, [Scenario.NO_ACTION])[0] == 0
     assert not os.path.exists(_hook_path(annex_repo, SCRIPT_NAME))

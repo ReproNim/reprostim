@@ -133,8 +133,8 @@ subdatasets, an incoming dataset of original videos, both uncurated and sensitiv
 are expected later and must be a one-entry addition.
 
 Exit codes follow [cli/exit-codes-spec.md](../cli/exit-codes-spec.md): `0` on success (including
-"already installed"), `1` when `--dataset` is not a git repository or is not git-annex initialized
-(an `ERROR` line is printed). A hook or script that cannot be written (for example a directory in
+"already installed"), `1` when `--dataset` is not a git repository or is not git-annex initialized,
+or when the hook has a half block (an `ERROR` line is printed for both). A hook or script that cannot be written (for example a directory in
 the way) is **not** turned into an exit code now: the `OSError` propagates.
 
 ---
@@ -200,18 +200,24 @@ from scratch is the packaged default template (it starts with the `/bin/sh` sheb
 repeated here: CI shellcheck selects any tracked file with a shebang at the start of a line, which
 would pull this `.md` into the check).
 
-Install steps per scenario (`install_scenario`, see [The installer](#the-installer-do_main)):
+Install steps per scenario (`do_main` + `install_scenario`, see
+[The installer](#the-installer-do_main)):
 
-1. **Hook file:** the hook is loaded; when it is missing the buffer starts from the packaged
-   default hook. When the scenario's block is already there and `--force` is not given, nothing
-   more happens for this scenario (the script is not looked at either). Otherwise the template is
-   patched in: appended when there is no block, the block replaced when there is one (only with
-   `--force`), foreign content is kept. The hook is then written with `save_hook` (a new hook gets
-   `0755`, an existing one keeps its mode).
-2. **Script** (only `videos-curation`): `<hooks dir>/reprostim-videos-curation` is written, mode
-   `0755`, when it is missing or its text differs from the packaged one. An identical script is
-   left alone.
-3. The hooks directory comes from `git rev-parse --git-path hooks`, which handles worktrees,
+1. **Validation** (`do_main` only, before anything is written): a `# BEGIN <token>` line of the
+   scenario with no `# END <token>` after it (a half block) is refused with an `ERROR:` line and
+   exit code `1`; `--force` and `--dry-run` do not override it. `install_scenario` does **not**
+   validate when it is called on its own.
+2. **Hook file:** the hook is loaded; when it is missing the buffer starts from the packaged
+   default hook. When the scenario's block is already there and `--force` is not given, the
+   scenario is skipped: **neither the block nor the script is touched**.
+3. **Script** (only `videos-curation`, not in a dry run): `<hooks dir>/reprostim-videos-curation`
+   is written, mode `0755`, when it is missing or its text differs from the packaged one, **before**
+   the hook is written so that the hook never calls a missing script. An identical script is left
+   alone. It is reached only when the scenario is not installed or with `--force`.
+4. **Patch and write:** the template is patched in: appended when there is no block, the block
+   replaced when there is one (only with `--force`), foreign content is kept. The hook is then
+   written with `save_hook` (a new hook gets `0755`, an existing one keeps its mode).
+5. The hooks directory comes from `git rev-parse --git-path hooks`, which handles worktrees,
    submodules (`.git` as a file) and `core.hooksPath`. Writes are plain open/write, **not atomic**.
 
 Hooks are not versioned with the dataset, so the command must be re-run on each clone.
@@ -396,8 +402,9 @@ into the buffer and returns the 1-based `(begin, end)` of the lines the template
   text as it is, so the installer can call it again to update an outdated block.
 - `token` must be the token of the template's own `BEGIN`/`END` lines; it is not checked.
 - A `BEGIN` without a later `END` (a half block) is **not** a block (`_find_block` says `None`),
-  so a new block is appended after it. The half block is left as it is, there is no error and no
-  repair; deciding to refuse it is left to the installer.
+  so `_patch_block` appends a new block after it. The half block is left as it is, there is no
+  error and no repair; the installer refuses it before patching, see
+  [`validate_installed_hooks`](#validating-the-hook-validate_installed_hooks).
 - An unknown template name raises `FileNotFoundError` and changes nothing. `original` is not
   changed.
 - It is the building block of the installer: copy the default `pre-commit-annex` into a buffer
@@ -524,8 +531,8 @@ Detection rule of `get_installed_scenarios`:
   the `BEGIN`, does not count. `\n` and `\r\n` endings and a missing final newline behave the same.
   A hand-made hook with just the two comment lines counts as installed.
 - It does **not** check that the script exists or is up to date. The installer treats a scenario
-  with a block as installed and skips it (a differing block is replaced only with `--force`); the
-  script is compared by text when the installer gets to it.
+  with a block as installed and skips the block (a differing block is replaced only with `--force`);
+  the script is compared by text on every install, before that decision.
 - If [Open Question #1](#open-questions--todos) shows that the hook is invoked from another file
   (for example `pre-commit`), the lookup must read the file the installer writes.
 
@@ -575,7 +582,15 @@ Tests create real temporary repos (`git init`, `git annex init`) and are skipped
   it, a differing and an identical script, `--dry-run`, duplicates, `no-action` has no script,
   `install_scenario` with an `AhContext`, `AhContext` fields and validation, a write error raising
   `OSError`, subdirectory, `core.hooksPath`, non-repo, repo without annex; a real `git commit`
-  marks a new video.
+  marks a new video. Half block: `do_main` refuses it with nothing written (also with `--force`,
+  in a dry run, and when a later scenario of the list is the bad one), a lone `END` or another
+  scenario's `BEGIN` is not refused. `validate_installed_hooks` (every case writes the hook into a
+  real repository, there is no buffer parameter): valid hooks, half block, full hook path in the
+  message, only the scenarios of the context, every problem reported, repeated scenario, the hook
+  read again on every call, no repository gives `[]`, nothing written. Script: an outdated or
+  missing script is **kept** when the block is already there and refreshed or restored with
+  `--force`; a differing script is replaced when the block is missing; the script is written
+  before the hook; left alone in a dry run.
 - CLI: choices equal `[s.value for s in Scenario]`.
 - Hook behavior: new `.mkv` and `_scans.tsv` get the field; a plain-git file, a non-matching
   annexed file, a modified file and a file with an existing value do not; mixed commit with all
@@ -622,48 +637,84 @@ is a small cleanup that is left for later.
 **Steps**
 1. `is_annex_dataset` is false (not a repository, or no git-annex) → `ERROR: ... is not a
    git-annex dataset ...` through `out_func`, return `1`, nothing written.
-2. `install_scenario(ctx, scenario)` runs for each scenario of the list, in order:
+2. **Validate the hook for all scenarios first.** `do_main` calls
+   `validate_installed_hooks(ctx)` (see [below](#validating-the-hook-validate_installed_hooks)).
+   When it returns problems, `do_main` logs each one with `logger.error` and prints it as an
+   `ERROR: ...` line through `out_func`, and returns `1`. Nothing has been written at that point,
+   not even for the scenarios before the bad one in the list. `--force` and `--dry-run` do not
+   change it.
+3. `install_scenario(ctx, scenario)` runs for each scenario of the list, in order:
    1. `load_hook(dataset_home, "pre-commit-annex")`; when the hook is missing (`None`) the buffer
-      starts from the packaged default hook.
+      starts from the packaged default hook. There is **no validation here**: called on its own on
+      a hook with a half block, it appends a second block (`validate_installed_hooks` is called
+      only by `do_main`).
    2. `get_installed_scenarios(dataset_home, text_buf=buffer)`: when the scenario is already
       there and `--force` is not given, the scenario is **skipped** (logged at debug level): the
-      block is not compared with the template, so an outdated block stays, and the script is not
-      looked at.
-   3. `_patch_block` puts the template into the buffer: appended when there is no block, replaced
+      block is not compared with the template, so an outdated block stays, and **the script is
+      not looked at**, so an outdated or missing script stays too.
+   3. Unless `--dry-run`: the **script** is copied (see below), **before** the hook is written.
+   4. `_patch_block` puts the template into the buffer: appended when there is no block, replaced
       when there is one (reached only with `--force`). The rest of the hook is not touched.
-   4. Unless `--dry-run`: `save_hook` writes the hook (a new hook gets `0755`, an existing one
-      keeps its mode), then the script (see below) is copied when the scenario has one.
-3. `do_main` returns `0`.
+   5. Unless `--dry-run`: `save_hook` writes the hook (a new hook gets `0755`, an existing one
+      keeps its mode).
+4. `do_main` returns `0`.
+
+### Validating the hook: `validate_installed_hooks`
+
+`validate_installed_hooks(ctx) -> List[str]` checks the installed `pre-commit-annex` hook for the
+scenarios of `ctx.scenarios` **before anything is written** and returns the problems, one message
+per problem, an **empty list** when the hook is valid.
+
+- It reads the hook itself with `load_hook(ctx.dataset_home, "pre-commit-annex")` on every call;
+  there is no buffer parameter. A hook that cannot be loaded (missing, or no repository) has
+  nothing to validate and gives `[]`.
+- It only reads: it never writes.
+- A repeated scenario is checked once. The messages come in the order of the scenarios.
+- **Half block check (the only check now).** A `# BEGIN <token>` line of the scenario with no
+  `# END <token>` after it: `<hook path> has '# BEGIN <token>' without a following '# END
+  <token>', fix or remove it by hand`. The hook path is the full path from `get_git_hooks_path`
+  (there is no fallback to the plain name). Reason: patching would append a new block,
+  `_find_block` would pair the orphan `BEGIN` with the new `END`, and a later `--force` would
+  replace that span and delete the foreign lines between them. A lone `END`, a block that is
+  complete, and a `BEGIN` of another scenario that is not in the context are not half blocks.
+- It is the place for more checks (both scenarios in one run, `no-action` over `videos-curation`)
+  if they are brought back, see "Not implemented" below.
 
 **Script.** `_copy_script(dataset_home, script)` copies `reprostim-videos-curation` to the hooks
 directory when it is missing or its text differs from the packaged one; an identical script is not
-touched. A write sets mode `0755` and creates the hooks directory if needed. The script is a
-managed file: a local edit is overwritten. The `# reprostim-hook-version: N` line in it is a
+touched. It runs when `install_scenario` gets past the "already installed" skip (the block is
+missing, or `--force`), before the hook is written, so an outdated or missing script is **not**
+repaired by a plain re-run. A write sets mode `0755` and creates the hooks directory if needed.
+The script is a managed file: a local edit is overwritten when it is copied. The `# reprostim-hook-version: N` line in it is a
 comment for people and is never read.
 
 **Options.** `--dry-run` runs the same steps but writes nothing, not even the hooks directory.
 `--force` makes an installed scenario be patched again, so an outdated block is replaced with the
-packaged template. `--verbose` has no effect on the output yet. The hooks directory comes from
+packaged template and the script is copied again if it differs. `--verbose` has no effect on the output yet. The hooks directory comes from
 `get_git_hooks_path` (worktrees, submodules, `core.hooksPath`).
 
 **Output.** The installer prints nothing on success or in a dry run: its progress goes to the
-logger at debug level. `out_func` is used only for the `ERROR` line of step 1.
+logger at debug level. `out_func` is used only for `ERROR` lines: the non-annex error of step 1 and
+the validation problems of step 2. A validation problem is also logged with `logger.error`, so on
+the console the CLI shows it twice: once as a log line with a timestamp and `[ERROR]`, once as
+`ERROR: ...`.
 
 **Errors.** An `OSError` while writing (for example a directory where the hook should be)
 propagates from `do_main`; there is no `ERROR:` line and no exit code for it.
 
 **Not implemented (decision pending).** The first installer design had these, they are not in the
 current code:
-- checks before any write, so that a refused install leaves the dataset untouched: a half block
-  (`# BEGIN <token>` without a later `# END <token>`) refused instead of getting a second block
-  appended, `videos-curation` and `no-action` in one run rejected, and `no-action` into a hook with
-  the `videos-curation` block refused unless `--force`;
+- the other checks before a write: `videos-curation` and `no-action` in one run rejected, and
+  `no-action` into a hook with the `videos-curation` block refused unless `--force` (only the half
+  block check exists);
 - `videos-curation` over a `no-action` block replacing it;
 - messages through `out_func` (`installed`, `updated`, `already installed`, `would be ...`, the
   `no-action` NOTE that new files will NOT be marked, `--verbose` details);
-- an `ERROR:` line and exit code `1` for a write error;
+- an `ERROR:` line and exit code `1` for a write error (only the half block and the non-annex
+  errors have one);
 - replacing an outdated block without `--force`;
-- repairing the script when the block is already present;
+- repairing an outdated or missing script when the block is already there (needs `--force` now);
+- validation inside `install_scenario` (it is done by `do_main` only);
 - deduplicating the scenario list (a repeated scenario is skipped on its second pass only because
   the first pass has written the block; in a dry run it is handled twice).
 

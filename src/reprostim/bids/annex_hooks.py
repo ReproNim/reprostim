@@ -397,6 +397,33 @@ def get_installed_scenarios(
     return res
 
 
+def validate_installed_hooks(ctx: AhContext) -> List[str]:
+    """Validate the installed ``pre-commit-annex`` hook for the scenarios of
+    the context, before anything is written. Checks, for every scenario of
+    ``ctx.scenarios``, that the hook has no half block: a ``# BEGIN <token>``
+    line with no ``# END <token>`` after it.
+
+    :param ctx: Context, ``dataset_home`` and ``scenarios`` are used.
+    :return: Problems found, one message per problem, empty when the hook is
+        valid or there is no hook yet.
+    """
+    tb = load_hook(ctx.dataset_home, HOOK_PRE_COMMIT_ANNEX)
+    if tb is None:
+        return []
+
+    hook_path = get_git_hooks_path(ctx.dataset_home, HOOK_PRE_COMMIT_ANNEX)
+
+    errors: List[str] = []
+    for scenario in dict.fromkeys(ctx.scenarios):
+        token = _SCENARIO_METADATA[scenario]["token"]
+        if tb.find_marker(f"BEGIN {token}") > 0 and not _has_block(tb, token):
+            errors.append(
+                f"{hook_path} has '# BEGIN {token}' without a following "
+                f"'# END {token}', fix or remove it by hand"
+            )
+    return errors
+
+
 def install_scenario(ctx: AhContext, scenario: Scenario) -> None:
     """Copy a hook script of the assets into the hooks directory when it is
     missing or differs from the packaged one.
@@ -477,6 +504,15 @@ def do_main(
             f"ERROR: {ctx.dataset_home!r} is not a git-annex dataset "
             "(a git repository with git-annex initialized)"
         )
+        return 1
+
+    # Check existing pre-commit-annex file for an invalid hooks installed
+    # ATM refuse to install anything if some hook is invalid (maybe relaxed later)
+    errors = validate_installed_hooks(ctx)
+    if errors:
+        for e in errors:
+            logger.error(f"{e}")
+            ctx.out_func(f"ERROR: {e}")
         return 1
 
     # install scenarios
